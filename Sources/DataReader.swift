@@ -1489,6 +1489,7 @@ final class DataReader {
         var summaries: [ConversationSummary] = []
         var parsedMap: [String: (sourceLabel: String, title: String, fallbackId: String, cached: CachedTranscript)] = [:]
         var usageTranscripts: [CachedTranscript] = []
+        var latestCodexFallbackQuota: [QuotaBucket] = []
 
         for item in combined {
             let parsed: CachedTranscript?
@@ -1503,6 +1504,9 @@ final class DataReader {
             case .codex:
                 parsed = parseCodexJsonlCached(at: item.url)
                 fallbackId = "gpt-6.2-sol"
+            }
+            if item.kind == .codex, let c = parsed, !c.codexQuota.isEmpty, latestCodexFallbackQuota.isEmpty {
+                latestCodexFallbackQuota = c.codexQuota
             }
             guard let cached = parsed, !cached.steps.isEmpty else { continue }
             usageTranscripts.append(cached)
@@ -1561,7 +1565,7 @@ final class DataReader {
             previewModelId: previewModelId,
             settings: settings,
             fallbackModelId: entry.fallbackId,
-            codexQuota: entry.cached.codexQuota
+            codexQuota: (entry.sourceLabel == "Codex") ? (entry.cached.codexQuota.isEmpty ? latestCodexFallbackQuota : entry.cached.codexQuota) : []
         )
     }
 

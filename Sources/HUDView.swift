@@ -199,7 +199,7 @@ struct HUDView: View {
             if let q = activeQuota {
                 return quotaColor(q.remainingPercent)
             }
-            return levelColor(store.snapshot?.contextPercent ?? 0)
+            return activeAccent
         }()
         return HStack(spacing: 5) {
             ZStack {
@@ -244,10 +244,10 @@ struct HUDView: View {
                                     .foregroundStyle(.secondary)
                             }
                         } else {
-                            Text("\(String(format: s.contextPercent < 10 ? "%.1f" : "%.0f", s.contextPercent))%")
+                            Text("5h \(Fmt.usd(s.usage.last5h.usd))")
                                 .font(.system(size: 11, weight: .bold, design: .monospaced))
                                 .monospacedDigit()
-                                .foregroundStyle(dotColor)
+                                .foregroundStyle(activeAccent)
                             if let resetAt = s.usage.window5hResetAt {
                                 Text("·")
                                     .foregroundStyle(.tertiary)
