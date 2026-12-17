@@ -72,6 +72,7 @@ final class MeterStore: ObservableObject {
     @Published var isSyncingPricing: Bool = false
     @Published var pricingSyncStatus: String = ""
     @Published var savedToast: Bool = false
+    @Published var clockMinute: Int = Int(Date().timeIntervalSince1970 / 60)
 
     var onMenuBarUpdate: ((ContextSnapshot?) -> Void)?
     var onAlwaysOnTopChanged: ((Bool) -> Void)?
@@ -115,7 +116,15 @@ final class MeterStore: ObservableObject {
         }
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                self?.refresh()
+                guard let self = self else { return }
+                let m = Int(Date().timeIntervalSince1970 / 60)
+                if m != self.clockMinute {
+                    self.clockMinute = m
+                    if self.isCollapsed {
+                        self.onResizeNeeded?()
+                    }
+                }
+                self.refresh()
             }
         }
         quotaTimer = Timer.scheduledTimer(withTimeInterval: 180.0, repeats: true) { [weak self] _ in

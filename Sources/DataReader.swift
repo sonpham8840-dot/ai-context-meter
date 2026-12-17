@@ -682,11 +682,16 @@ final class DataReader {
             else if winMin >= 10_000 { winLabel = "Tuần" }
             else { winLabel = "\(max(1, winMin / 60)) giờ" }
 
+            var resetDate: Date? = nil
             var resetStr = ""
-            if let epoch = (dict["resets_at"] as? NSNumber)?.doubleValue {
-                resetStr = formatEpochResetTime(epoch)
+            if let epoch = (dict["resets_at"] as? NSNumber)?.doubleValue, epoch > 0 {
+                let d = Date(timeIntervalSince1970: epoch)
+                resetDate = d
+                resetStr = Fmt.countdown(to: d, includeClock: true)
             } else if let iso = dict["resets_at"] as? String {
-                resetStr = formatResetTime(iso)
+                let d = Self.parseIsoDate(iso)
+                resetDate = d
+                resetStr = d.map { Fmt.countdown(to: $0, includeClock: true) } ?? formatResetTime(iso)
             }
 
             let remaining = max(0.0, min(100.0, 100.0 - usedPct))
@@ -695,7 +700,8 @@ final class DataReader {
                 groupName: "Codex",
                 windowLabel: winLabel,
                 remainingPercent: remaining,
-                resetText: resetStr
+                resetText: resetStr,
+                resetDate: resetDate
             ))
         }
         return buckets
@@ -911,6 +917,7 @@ final class DataReader {
         let cutoff30d = now.addingTimeInterval(-30 * 86400)
 
         var c5 = (0, 0, 0.0)
+        var earliest5h: Date? = nil
         var cToday = (0, 0, 0.0)
         var c7 = (0, 0, 0.0)
         var c30 = (0, 0, 0.0)
@@ -933,7 +940,14 @@ final class DataReader {
                         modelMap7d[p.id] = (p.label, prev.tokens + tok, prev.usd + usd)
                     }
                     if dt >= startOfToday { cToday = (cToday.0 + 1, cToday.1 + tok, cToday.2 + usd) }
-                    if dt >= cutoff5h { c5 = (c5.0 + 1, c5.1 + tok, c5.2 + usd) }
+                    if dt >= cutoff5h {
+                        c5 = (c5.0 + 1, c5.1 + tok, c5.2 + usd)
+                        if let cur = earliest5h {
+                            if dt < cur { earliest5h = dt }
+                        } else {
+                            earliest5h = dt
+                        }
+                    }
                 }
             }
         }
@@ -949,7 +963,8 @@ final class DataReader {
             last30d: UsageBucketStats(calls: c30.0, tokens: c30.1, usd: c30.2),
             allTime: UsageBucketStats(calls: cAll.0, tokens: cAll.1, usd: cAll.2),
             sessionCount: transcripts.count,
-            byModel7d: byModel7d
+            byModel7d: byModel7d,
+            window5hResetAt: earliest5h?.addingTimeInterval(5 * 3600)
         )
     }
 
@@ -1051,6 +1066,42 @@ final class DataReader {
             )
         }
 
+        let now = Date()
+        let rawCodexQuota = codexQuota ?? cached.codexQuota
+        let effectiveCodexQuota: [QuotaBucket] = rawCodexQuota.map { b in
+            if b.windowLabel == "5 giờ", let rd = b.resetDate, rd <= now {
+                if let w5 = usageSummary.window5hResetAt, w5 > now {
+                    return QuotaBucket(
+                        id: b.id,
+                        groupName: b.groupName,
+                        windowLabel: b.windowLabel,
+                        remainingPercent: usageSummary.last5h.calls == 0 ? 100.0 : b.remainingPercent,
+                        resetText: Fmt.countdown(to: w5, includeClock: true),
+                        resetDate: w5
+                    )
+                }
+                return QuotaBucket(
+                    id: b.id,
+                    groupName: b.groupName,
+                    windowLabel: b.windowLabel,
+                    remainingPercent: 100.0,
+                    resetText: "chưa kích hoạt",
+                    resetDate: nil
+                )
+            }
+            if let rd = b.resetDate, rd <= now, now.timeIntervalSince(rd) > 3600 {
+                return QuotaBucket(
+                    id: b.id,
+                    groupName: b.groupName,
+                    windowLabel: b.windowLabel,
+                    remainingPercent: 100.0,
+                    resetText: "chưa kích hoạt",
+                    resetDate: nil
+                )
+            }
+            return b
+        }
+
         return ContextSnapshot(
             conversationId: convId,
             mode: mode,
@@ -1084,7 +1135,7 @@ final class DataReader {
             oneTurnUncachedUsd: oneTurnUncached,
             comparisons: comparisons,
             sessionByModel: sessionByModel,
-            codexQuota: codexQuota ?? cached.codexQuota,
+            codexQuota: effectiveCodexQuota,
             recent: summaries,
             usage: usageSummary
         )
@@ -1784,13 +1835,19 @@ final class DataReader {
                     let fracNum = (b["remaining_fraction"] as? NSNumber) ?? (b["remainingFraction"] as? NSNumber)
                     let frac = fracNum?.doubleValue ?? 0.0
                     let pct = max(0, min(100, frac * 100.0))
-                    let reset = formatResetTime(b["reset_time"] as? String ?? b["resetTime"] as? String)
+                    let resetIso = b["reset_time"] as? String ?? b["resetTime"] as? String
+                    let resetDate: Date? = {
+                        guard let iso = resetIso, !iso.isEmpty, !iso.hasPrefix("1970-01-01") else { return nil }
+                        return Self.parseIsoDate(iso)
+                    }()
+                    let reset = formatResetTime(resetIso)
                     groupItems.append(QuotaBucket(
                         id: "\(shortGroup)-\(bid)",
                         groupName: shortGroup,
                         windowLabel: winLabel,
                         remainingPercent: pct,
-                        resetText: reset
+                        resetText: reset,
+                        resetDate: resetDate
                     ))
                 }
                 groupItems.sort { a, b in

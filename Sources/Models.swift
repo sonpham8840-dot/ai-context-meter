@@ -149,6 +149,7 @@ struct LocalUsageSummary: Equatable {
     let allTime: UsageBucketStats
     let sessionCount: Int
     let byModel7d: [ModelUsageRow]
+    let window5hResetAt: Date?
 }
 
 struct QuotaBucket: Identifiable, Equatable {
@@ -157,6 +158,16 @@ struct QuotaBucket: Identifiable, Equatable {
     let windowLabel: String
     let remainingPercent: Double
     let resetText: String
+    let resetDate: Date?
+
+    init(id: String, groupName: String, windowLabel: String, remainingPercent: Double, resetText: String, resetDate: Date? = nil) {
+        self.id = id
+        self.groupName = groupName
+        self.windowLabel = windowLabel
+        self.remainingPercent = remainingPercent
+        self.resetText = resetText
+        self.resetDate = resetDate
+    }
 }
 
 enum QuotaStatus: Equatable {
@@ -553,5 +564,28 @@ enum Fmt {
         f.numberStyle = .decimal
         f.groupingSeparator = "."
         return (f.string(from: NSNumber(value: rounded)) ?? "\(rounded)") + "₫"
+    }
+
+    static func countdown(to date: Date?, fallback: String = "", includeClock: Bool = true) -> String {
+        guard let date = date else { return fallback }
+        let diff = date.timeIntervalSinceNow
+        if diff <= 0 { return "sắp reset" }
+        let totalMins = Int(diff) / 60
+        let hours = totalMins / 60
+        let mins = totalMins % 60
+        let tf = DateFormatter()
+        tf.locale = Locale(identifier: "vi_VN")
+        if hours < 24 {
+            let base = hours > 0 ? "còn \(hours)g\(mins)p" : "còn \(max(1, mins))p"
+            guard includeClock else { return base }
+            tf.dateFormat = "HH:mm"
+            return "\(base) (\(tf.string(from: date)))"
+        }
+        let days = hours / 24
+        let remHours = hours % 24
+        let base = remHours > 0 ? "còn \(days)n\(remHours)g" : "còn \(days)n"
+        guard includeClock else { return base }
+        tf.dateFormat = "EEE HH:mm"
+        return "\(base) (\(tf.string(from: date)))"
     }
 }

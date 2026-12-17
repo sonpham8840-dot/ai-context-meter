@@ -193,6 +193,7 @@ struct HUDView: View {
     }
 
     private var collapsedPill: some View {
+        let _ = store.clockMinute
         let activeQuota = store.snapshot.flatMap { activeUsageQuota($0) }
         let dotColor: Color = {
             if let q = activeQuota {
@@ -228,7 +229,11 @@ struct HUDView: View {
                                 .font(.system(size: 11.5, weight: .bold, design: .monospaced))
                                 .monospacedDigit()
                                 .foregroundStyle(quotaColor(q.remainingPercent))
-                            let countdown = compactResetCountdown(q.resetText)
+                            let countdown = Fmt.countdown(
+                                to: q.resetDate,
+                                fallback: compactResetCountdown(q.resetText),
+                                includeClock: false
+                            )
                             if !countdown.isEmpty {
                                 Text("·")
                                     .foregroundStyle(.tertiary)
@@ -242,6 +247,14 @@ struct HUDView: View {
                                 .font(.system(size: 11.5, weight: .bold, design: .monospaced))
                                 .monospacedDigit()
                                 .foregroundStyle(dotColor)
+                            if let resetAt = s.usage.window5hResetAt {
+                                Text("·")
+                                    .foregroundStyle(.tertiary)
+                                Text(Fmt.countdown(to: resetAt, includeClock: false))
+                                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                    .monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                         Text("·")
                             .foregroundStyle(.tertiary)
@@ -1138,20 +1151,22 @@ struct HUDView: View {
                     store.activeTab = .usage
                     if s.mode == .antigravity { store.refreshQuota() }
                 }) {
+                    let _ = store.clockMinute
                     HStack(spacing: 5) {
                         if s.mode == .antigravity, case .loaded(let buckets, _) = store.quotaStatus, !buckets.isEmpty {
                             let isClaudeModel = s.pricing.provider == "Anthropic"
                             let matchGroup = isClaudeModel ? "Claude / GPT" : "Gemini"
                             let groupBuckets = buckets.filter { $0.groupName == matchGroup }
                             let target = groupBuckets.first(where: { $0.windowLabel == "5 giờ" }) ?? groupBuckets.first ?? buckets[0]
+                            let resetStr = Fmt.countdown(to: target.resetDate, fallback: target.resetText, includeClock: true)
                             Circle()
                                 .fill(quotaColor(target.remainingPercent))
                                 .frame(width: 6, height: 6)
                             Text("5h \(Int(target.remainingPercent.rounded()))%")
                                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(quotaColor(target.remainingPercent))
-                            if !target.resetText.isEmpty {
-                                Text("· \(target.resetText)")
+                            if !resetStr.isEmpty {
+                                Text("· \(resetStr)")
                                     .font(.system(size: 9.5))
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
@@ -1159,14 +1174,15 @@ struct HUDView: View {
                             }
                         } else if !s.codexQuota.isEmpty {
                             let target = s.codexQuota.first(where: { $0.windowLabel == "5 giờ" }) ?? s.codexQuota[0]
+                            let resetStr = Fmt.countdown(to: target.resetDate, fallback: target.resetText, includeClock: true)
                             Circle()
                                 .fill(quotaColor(target.remainingPercent))
                                 .frame(width: 6, height: 6)
                             Text("5h \(Int(target.remainingPercent.rounded()))%")
                                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(quotaColor(target.remainingPercent))
-                            if !target.resetText.isEmpty {
-                                Text("· \(target.resetText)")
+                            if !resetStr.isEmpty {
+                                Text("· \(resetStr)")
                                     .font(.system(size: 9.5))
                                     .foregroundStyle(.secondary)
                                     .lineLimit(1)
@@ -1180,17 +1196,25 @@ struct HUDView: View {
                                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
                                 .foregroundStyle(.primary)
                                 .lineLimit(1)
-                            Text("· Hôm nay \(Fmt.usd(s.usage.today.usd))")
-                                .font(.system(size: 9.5, design: .monospaced))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
+                            if let resetAt = s.usage.window5hResetAt {
+                                Text("· \(Fmt.countdown(to: resetAt, includeClock: true))")
+                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            } else {
+                                Text("· Hôm nay \(Fmt.usd(s.usage.today.usd))")
+                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
                         }
                     }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .hudTooltip(
-                    title: (s.mode == .antigravity || !s.codexQuota.isEmpty) ? "Hạn mức Quota" : "Chi tiêu gần đây",
+                    title: (s.mode == .antigravity || !s.codexQuota.isEmpty) ? "Hạn mức Quota" : "Chu kỳ 5 giờ gần đây",
                     detail: {
                         if s.mode == .antigravity, case .loaded(let buckets, _) = store.quotaStatus, !buckets.isEmpty {
                             let isClaudeModel = s.pricing.provider == "Anthropic"
@@ -1202,6 +1226,9 @@ struct HUDView: View {
                         if !s.codexQuota.isEmpty {
                             let target = s.codexQuota.first(where: { $0.windowLabel == "5 giờ" }) ?? s.codexQuota[0]
                             return "\(target.groupName) (\(target.windowLabel)) còn \(Int(target.remainingPercent.rounded()))% · Bấm mở Usage."
+                        }
+                        if let resetAt = s.usage.window5hResetAt {
+                            return "5h qua: \(Fmt.usd(s.usage.last5h.usd)) · Reset 5h: \(Fmt.countdown(to: resetAt, includeClock: true)) · Hôm nay: \(Fmt.usd(s.usage.today.usd))."
                         }
                         return "5h qua: \(Fmt.usd(s.usage.last5h.usd)) · Hôm nay: \(Fmt.usd(s.usage.today.usd)). Bấm mở tab Usage."
                     }(),
@@ -1289,11 +1316,13 @@ struct HUDView: View {
                                         }
                                     }
                                     .frame(height: 4)
-                                    if !b.resetText.isEmpty {
+                                    let _ = store.clockMinute
+                                    let resetStr = Fmt.countdown(to: b.resetDate, fallback: b.resetText, includeClock: true)
+                                    if !resetStr.isEmpty {
                                         HStack(spacing: 3) {
                                             Image(systemName: "clock")
                                                 .font(.system(size: 8.5))
-                                            Text("Reset: \(b.resetText)")
+                                            Text("Reset: \(resetStr)")
                                                 .font(.system(size: 9.5, design: .monospaced))
                                         }
                                         .foregroundStyle(.tertiary)
@@ -1301,7 +1330,7 @@ struct HUDView: View {
                                 }
                                 .hudTooltip(
                                     title: "Quota \(b.groupName) · \(b.windowLabel)",
-                                    detail: "Còn lại \(Int(b.remainingPercent.rounded()))% · Reset: \(b.resetText).",
+                                    detail: "Còn lại \(Int(b.remainingPercent.rounded()))% · Reset: \(Fmt.countdown(to: b.resetDate, fallback: b.resetText, includeClock: true)).",
                                     alignTop: false,
                                     activeTip: $store.activeTip
                                 )
@@ -1367,11 +1396,13 @@ struct HUDView: View {
                                     }
                                 }
                                 .frame(height: 4)
-                                if !b.resetText.isEmpty {
+                                let _ = store.clockMinute
+                                let resetStr = Fmt.countdown(to: b.resetDate, fallback: b.resetText, includeClock: true)
+                                if !resetStr.isEmpty {
                                     HStack(spacing: 3) {
                                         Image(systemName: "clock")
                                             .font(.system(size: 8.5))
-                                        Text("Reset: \(b.resetText)")
+                                        Text("Reset: \(resetStr)")
                                             .font(.system(size: 9.5, design: .monospaced))
                                     }
                                     .foregroundStyle(.tertiary)
@@ -1379,13 +1410,34 @@ struct HUDView: View {
                             }
                             .hudTooltip(
                                 title: "Quota \(b.groupName) · \(b.windowLabel)",
-                                detail: "Còn lại \(Int(b.remainingPercent.rounded()))% · Reset: \(b.resetText).",
+                                detail: "Còn lại \(Int(b.remainingPercent.rounded()))% · Reset: \(Fmt.countdown(to: b.resetDate, fallback: b.resetText, includeClock: true)).",
                                 alignTop: false,
                                 activeTip: $store.activeTip
                             )
                         }
                     }
                 }
+
+                hairline
+            } else if let resetAt = s.usage.window5hResetAt {
+                let _ = store.clockMinute
+                HStack(spacing: 6) {
+                    Image(systemName: "clock")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(activeAccent)
+                    Text("Reset 5h:")
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Text(Fmt.countdown(to: resetAt, includeClock: true))
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+                    Spacer()
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(surfaceBg)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
 
                 hairline
             }
