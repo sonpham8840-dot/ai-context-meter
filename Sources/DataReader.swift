@@ -1571,16 +1571,14 @@ final class DataReader {
             return []
         }
 
-        let deadline = Date().addingTimeInterval(1.0)
-        while proc.isRunning && Date() < deadline {
-            Thread.sleep(forTimeInterval: 0.01)
-        }
-        if proc.isRunning {
-            proc.terminate()
-            return []
-        }
-
+        // Đọc hết ống TRƯỚC khi đợi ps thoát: đầu ra > 64KB sẽ làm ps kẹt nếu không ai đọc.
+        var killed = false
+        let killer = DispatchWorkItem { if proc.isRunning { killed = true; proc.terminate() } }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 3.0, execute: killer)
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        killer.cancel()
+        if killed { return [] }
         guard let text = String(data: data, encoding: .utf8) else { return [] }
 
         var childrenByParent: [Int: [(pid: Int, cmd: String)]] = [:]
