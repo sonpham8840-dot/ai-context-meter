@@ -201,9 +201,9 @@ struct HUDView: View {
             }
             return levelColor(store.snapshot?.contextPercent ?? 0)
         }()
-        return HStack(spacing: 7) {
+        return HStack(spacing: 5) {
             ZStack {
-                HStack(spacing: 5.5) {
+                HStack(spacing: 4.5) {
                     Circle()
                         .fill(dotColor)
                         .frame(width: 6, height: 6)
@@ -214,7 +214,7 @@ struct HUDView: View {
                         Text(agentLabel)
                             .font(.system(size: 9.5, weight: .bold))
                             .foregroundStyle(activeAccent)
-                            .padding(.horizontal, 5)
+                            .padding(.horizontal, 4.5)
                             .padding(.vertical, 1.5)
                             .background(activeAccent.opacity(isDark ? 0.16 : 0.11))
                             .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
@@ -222,11 +222,12 @@ struct HUDView: View {
                             .font(.system(size: 10.5, weight: .semibold))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
+                            .truncationMode(.tail)
                         Text("·")
                             .foregroundStyle(.tertiary)
                         if let q = activeQuota {
                             Text("5h \(Int(q.remainingPercent.rounded()))%")
-                                .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
                                 .monospacedDigit()
                                 .foregroundStyle(quotaColor(q.remainingPercent))
                             let countdown = Fmt.countdown(
@@ -244,7 +245,7 @@ struct HUDView: View {
                             }
                         } else {
                             Text("\(String(format: s.contextPercent < 10 ? "%.1f" : "%.0f", s.contextPercent))%")
-                                .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
                                 .monospacedDigit()
                                 .foregroundStyle(dotColor)
                             if let resetAt = s.usage.window5hResetAt {
@@ -259,7 +260,7 @@ struct HUDView: View {
                         Text("·")
                             .foregroundStyle(.tertiary)
                         Text(Fmt.usd(s.totalUsd))
-                            .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
                             .monospacedDigit()
                     } else {
                         Text("AI Context Meter")
@@ -279,9 +280,9 @@ struct HUDView: View {
             .buttonStyle(.plain)
             .help("Mở rộng bảng Context")
         }
-        .padding(.leading, 11)
-        .padding(.trailing, 8)
-        .padding(.vertical, 6)
+        .padding(.leading, 9)
+        .padding(.trailing, 6)
+        .padding(.vertical, 5.5)
         .fixedSize()
     }
 

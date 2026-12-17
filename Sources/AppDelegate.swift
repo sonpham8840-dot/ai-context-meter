@@ -20,6 +20,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var includeTerminalAndEditor: Bool = UserDefaults.standard.object(forKey: "AIContextMeter.includeTerminalAndEditor") as? Bool ?? true
     private var menuBarStyle: MenuBarStyle = MenuBarStyle(rawValue: UserDefaults.standard.string(forKey: "AIContextMeter.menuBarStyle") ?? "full") ?? .full
     private var userHidPanel: Bool = false
+    private var isAdjustingFrame: Bool = false
 
     private let posTopRightXKey = "AIContextMeter.topRightX"
     private let posTopRightYKey = "AIContextMeter.topRightY"
@@ -49,6 +50,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         store.onResizeNeeded = { [weak self] in
             DispatchQueue.main.async {
                 self?.fitPanelToContent(preserveTopRight: true)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                    self?.fitPanelToContent(preserveTopRight: true)
+                }
             }
         }
         store.onRequestKeyFocus = { [weak self] in
@@ -90,10 +94,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     func windowDidMove(_ notification: Notification) {
-        guard let panel = panel, panel.isVisible else { return }
+        guard !isAdjustingFrame, let panel = panel, panel.isVisible else { return }
         let f = panel.frame
         UserDefaults.standard.set(Double(f.maxX), forKey: posTopRightXKey)
         UserDefaults.standard.set(Double(f.maxY), forKey: posTopRightYKey)
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        guard !isAdjustingFrame else { return }
+        fitPanelToContent(preserveTopRight: true)
     }
 
     // MARK: - Active App Scoping & Auto-Switching
@@ -409,8 +418,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let targetScreen = NSScreen.screens.first(where: { $0.frame.contains(targetPoint) }) ?? NSScreen.main ?? NSScreen.screens.first
             if let screen = targetScreen {
                 let vf = screen.visibleFrame
-                let x = min(max(vf.minX - 10, CGFloat(rx) - size.width), vf.maxX - size.width + 10)
-                let y = min(max(vf.minY - 10, CGFloat(ry) - size.height), vf.maxY - size.height + 10)
+                let x = min(max(vf.minX + 4, CGFloat(rx) - size.width), vf.maxX - size.width - 4)
+                let y = min(max(vf.minY + 4, CGFloat(ry) - size.height), vf.maxY - size.height - 4)
                 panel.setFrameOrigin(NSPoint(x: x, y: y))
                 return
             }
@@ -428,20 +437,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func fitPanelToContent(preserveTopRight: Bool) {
+        hostingView.invalidateIntrinsicContentSize()
         hostingView.layoutSubtreeIfNeeded()
         let oldFrame = panel.frame
         let fitting = hostingView.fittingSize
-        let newSize = NSSize(width: max(180, fitting.width), height: max(40, fitting.height))
-        if abs(newSize.width - oldFrame.width) < 1.0 && abs(newSize.height - oldFrame.height) < 1.0 {
+        let newSize = NSSize(width: max(160, ceil(fitting.width)), height: max(30, ceil(fitting.height)))
+
+        var newX = preserveTopRight ? (oldFrame.maxX - newSize.width) : oldFrame.origin.x
+        var newY = preserveTopRight ? (oldFrame.maxY - newSize.height) : oldFrame.origin.y
+
+        if let vf = (panel.screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
+            newX = min(max(vf.minX + 4, newX), vf.maxX - newSize.width - 4)
+            newY = min(max(vf.minY + 4, newY), vf.maxY - newSize.height - 4)
+        }
+
+        let targetFrame = NSRect(x: newX, y: newY, width: newSize.width, height: newSize.height)
+        if abs(targetFrame.origin.x - oldFrame.origin.x) < 1.0
+            && abs(targetFrame.origin.y - oldFrame.origin.y) < 1.0
+            && abs(targetFrame.width - oldFrame.width) < 1.0
+            && abs(targetFrame.height - oldFrame.height) < 1.0 {
             return
         }
-        if preserveTopRight {
-            let newX = oldFrame.maxX - newSize.width
-            let newY = oldFrame.maxY - newSize.height
-            panel.setFrame(NSRect(x: newX, y: newY, width: newSize.width, height: newSize.height), display: true)
-        } else {
-            panel.setContentSize(newSize)
-        }
+
+        isAdjustingFrame = true
+        panel.setFrame(targetFrame, display: true)
+        isAdjustingFrame = false
         panel.invalidateShadow()
     }
 
