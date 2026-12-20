@@ -1,4 +1,6 @@
-# AI Context Meter (macOS)
+# AI Context Meter (macOS & Windows)
+
+> **Windows:** a Rust build (6 MB single exe, ~28 MB RAM) lives in [`windows/`](windows/README.md): `powershell -ExecutionPolicy Bypass -File windows\scripts\install.ps1`.
 
 A lightweight native SwiftUI/AppKit macOS Menu Bar & floating HUD that tracks **real-time Context Window usage** and **API cost (USD & VND)** across your local AI coding tools from a single unified app.
 

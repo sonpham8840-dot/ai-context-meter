@@ -3,7 +3,15 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 
-const OUT_DIR = path.join(os.homedir(), 'Library', 'Application Support', 'AIContextMeter');
+function resolveOutDir() {
+  if (process.platform === 'win32') {
+    const appData = process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming');
+    return path.join(appData, 'AIContextMeter');
+  }
+  return path.join(os.homedir(), 'Library', 'Application Support', 'AIContextMeter');
+}
+
+const OUT_DIR = resolveOutDir();
 const OUT_FILE = path.join(OUT_DIR, 'active-terminal.json');
 
 let pendingTimer = null;
@@ -66,7 +74,13 @@ async function writeActiveTerminal(terminal) {
     fs.mkdirSync(OUT_DIR, { recursive: true });
     const tmpFile = `${OUT_FILE}.tmp.${process.pid}`;
     fs.writeFileSync(tmpFile, JSON.stringify(payload), 'utf8');
-    fs.renameSync(tmpFile, OUT_FILE);
+    try {
+      fs.renameSync(tmpFile, OUT_FILE);
+    } catch (_) {
+      // Windows refuses to rename over a file another process has open; fall back to a direct write.
+      fs.writeFileSync(OUT_FILE, JSON.stringify(payload), 'utf8');
+      try { fs.unlinkSync(tmpFile); } catch (_) {}
+    }
   } catch (_) {}
 }
 

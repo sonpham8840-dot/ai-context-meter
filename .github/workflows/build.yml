@@ -1,4 +1,4 @@
-name: Build macOS App
+name: Build
 
 on:
   push:
@@ -8,6 +8,7 @@ on:
 
 jobs:
   build:
+    name: macOS app
     runs-on: macos-latest
     steps:
       - name: Checkout repository
@@ -30,3 +31,29 @@ jobs:
         with:
           name: AIContextMeter-macOS
           path: dist/AIContextMeter.app
+
+  windows:
+    name: Windows app
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: windows
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unit tests
+        run: cargo test --release --lib
+
+      - name: Smoke-test the readers
+        run: cargo run --release --example dump
+
+      - name: Build AIContextMeter.exe
+        run: ./scripts/build.ps1
+
+      - name: Upload built app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AIContextMeter-Windows
+          path: windows/dist/AIContextMeter.exe
