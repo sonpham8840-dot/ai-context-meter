@@ -2,7 +2,7 @@
   "name": "ai-context-meter-bridge",
   "displayName": "AI Context Meter Bridge",
   "description": "Reports the active VS Code terminal tab PID/cwd to AI Context Meter for instant session switching.",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publisher": "local",
   "engines": {
     "vscode": "^1.75.0"

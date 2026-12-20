@@ -3,14 +3,14 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 SRC_DIR="$ROOT_DIR/vscode-extension"
-EXT_DIR_NAME="local.ai-context-meter-bridge-1.0.0"
+EXT_DIR_NAME="local.ai-context-meter-bridge-1.1.0"
 INSTALLED_ANY=0
 
 install_into() {
   local base="$1"
   local label="$2"
   mkdir -p "$base"
-  rm -rf "$base/$EXT_DIR_NAME"
+  rm -rf "$base"/local.ai-context-meter-bridge-*
   cp -R "$SRC_DIR" "$base/$EXT_DIR_NAME"
   echo "Installed $label extension: $base/$EXT_DIR_NAME"
   INSTALLED_ANY=1
