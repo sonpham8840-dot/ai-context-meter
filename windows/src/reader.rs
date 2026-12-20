@@ -1577,6 +1577,18 @@ fn parse_annotation(p: &Path) -> (Option<String>, i64) {
     (title, num_after("seconds:") * 1_000_000_000 + num_after("nanos:"))
 }
 
+/// End of the 5-hour block that is open now. Blocks are fixed, not sliding: one starts (at its exact time) at the first message after the previous block ended and lasts 5 hours.
+fn block_end(stamps: &mut [Time], now: Time) -> Option<Time> {
+    stamps.sort();
+    let mut end: Option<Time> = None;
+    for &t in stamps.iter() {
+        if end.map(|e| t >= e).unwrap_or(true) {
+            end = Some(t + chrono::Duration::hours(5));
+        }
+    }
+    end.filter(|e| *e > now)
+}
+
 fn usage_summary(ts: &[Arc<Transcript>], settings: &MeterSettings, fallback: &str) -> UsageSummary {
     let now = Utc::now();
     let cut5h = now - chrono::Duration::hours(5);
@@ -1586,7 +1598,7 @@ fn usage_summary(ts: &[Arc<Transcript>], settings: &MeterSettings, fallback: &st
     let cat = catalog();
     let mut r = Resolver::new(&cat, &settings.custom_rates, fallback);
     let mut u = UsageSummary { session_count: ts.len(), ..Default::default() };
-    let mut earliest: Option<Time> = None;
+    let mut stamps: Vec<Time> = vec![];
     let mut models: Vec<ModelUsageRow> = vec![];
     for t in ts {
         for st in t.steps.iter() {
@@ -1613,15 +1625,15 @@ fn usage_summary(ts: &[Arc<Transcript>], settings: &MeterSettings, fallback: &st
             }
             if dt >= cut5h {
                 u.last5h.add(tok, usd);
-                if earliest.map(|e| dt < e).unwrap_or(true) {
-                    earliest = Some(dt);
-                }
+            }
+            if dt >= now - chrono::Duration::hours(48) {
+                stamps.push(dt);
             }
         }
     }
     models.sort_by(|a, b| b.usd.partial_cmp(&a.usd).unwrap());
     u.by_model7d = models;
-    u.window5h_reset_at = earliest.map(|e| e + chrono::Duration::hours(5));
+    u.window5h_reset_at = block_end(&mut stamps, now);
     u
 }
 
@@ -1913,6 +1925,17 @@ pub fn fetch_remote_pricing() -> Option<(String, Time, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn five_hour_blocks() {
+        let at = |h: i64, m: i64| Utc.with_ymd_and_hms(2026, 12, 20, 0, 0, 0).unwrap() + chrono::Duration::minutes(h * 60 + m);
+        // 06:34 opens 06:34-11:34, so 11:15 stays inside it; 12:23 opens 12:23-17:23.
+        let mut s = vec![at(12, 23), at(6, 34), at(11, 15), at(11, 32)];
+        assert_eq!(block_end(&mut s, at(15, 9)), Some(at(17, 23)));
+        assert_eq!(block_end(&mut s, at(18, 0)), None);
+        let mut s = vec![at(6, 34), at(11, 15)];
+        assert_eq!(block_end(&mut s, at(11, 20)), Some(at(11, 34)));
+    }
+
     #[test]
     fn codex_routes() {
         assert_eq!(route_thread_id("/local/01a26f46-eb91-78f0-a62b-5a7900aa3a34").as_deref(), Some("01a26f46-eb91-78f0-a62b-5a7900aa3a34"));
