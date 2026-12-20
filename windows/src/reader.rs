@@ -98,6 +98,13 @@ pub fn claude_project_slug(path: &str) -> String {
     path.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
 }
 
+/// Thread id in a Codex desktop route: "/local/<id>" (optionally followed by "/…", "?…" or "#…").
+fn route_thread_id(route: &str) -> Option<String> {
+    let rest = route.strip_prefix("/local/")?;
+    let id = rest.split(|c| c == '/' || c == '?' || c == '#').next()?;
+    (!id.is_empty()).then(|| id.to_string())
+}
+
 /// Window titles look like "<session> — Claude" (desktop) or "✳ <session>" (CLI in a terminal).
 pub fn normalize_title(t: &str) -> String {
     let mut t = t.trim();
@@ -607,6 +614,7 @@ pub struct Reader {
     codex_threads: (Option<(Stat, Option<Stat>)>, Vec<CodexThread>),
     pricing_keys: (Option<Stat>, Option<Stat>, bool),
     claude_windows: (Option<Stat>, HashMap<String, i64>),
+    codex_route: (Option<Stat>, Option<String>),
 }
 
 impl Reader {
@@ -619,6 +627,7 @@ impl Reader {
             codex_threads: (None, vec![]),
             pricing_keys: (None, None, false),
             claude_windows: (None, HashMap::new()),
+            codex_route: (None, None),
         }
     }
 
@@ -797,7 +806,9 @@ impl Reader {
             let cat = catalog();
             (resolve(&cat, &model, "auto", &CustomRates::default(), "claude-opus-5.5").context_window, "mặc định model")
         };
-        let observed = t.steps.iter().map(|s| s.total()).max().unwrap_or(0).max(t.context_tokens());
+        // Only the context in use now counts: a peak from before a compaction, or from before the user
+        // lowered the window (e.g. `/autocompact 300000`), must not keep the old, larger window.
+        let observed = t.context_tokens();
         if observed > win {
             win = [200_000, 400_000, 1_000_000, 2_000_000].into_iter().find(|w| *w >= observed).unwrap_or(observed);
             src = "theo context thực tế";
@@ -1299,7 +1310,10 @@ impl Reader {
         let mut fallback_quota: Vec<QuotaBucket> = vec![];
         files.sort_by(|a, b| b.sort.cmp(&a.sort));
         let meta: HashMap<&str, &CodexThread> = threads.iter().map(|t| (t.id.as_str(), t)).collect();
-        for c in files.iter().take(40) {
+        // The thread the Codex window shows right now (it is always parsed, even when it is old).
+        let route = self.codex_route();
+        let is_route = |id: &str| route.as_deref() == Some(id);
+        for c in files.iter().enumerate().filter(|(i, c)| *i < 40 || is_route(&c.id)).map(|(_, c)| c) {
             let Some(t) = self.parse(&c.path, Kind::Codex) else { continue };
             if !t.codex_quota.is_empty() && fallback_quota.is_empty() {
                 fallback_quota = t.codex_quota.clone();
@@ -1312,7 +1326,7 @@ impl Reader {
             if meta.get(c.id.as_str()).map(|m| m.helper).unwrap_or(false) {
                 continue;
             }
-            if summaries.len() < 15 {
+            if summaries.len() < 15 || is_route(&c.id) {
                 let title = [c.title_hint.clone(), index.get(&c.id).map(|x| x.0.clone()).unwrap_or_default(), t.title.clone()]
                     .into_iter()
                     .find(|x| !x.is_empty())
@@ -1323,17 +1337,42 @@ impl Reader {
         }
         let usage = self.usage_cached("codex", &usage_ts, settings, "gpt-6.2-sol");
         let want = normalize_title(hint);
-        // The Codex window title is just "ChatGPT", so the thread on screen comes from the app's own
-        // per-thread lock files (newest = last opened), then the newest thread the desktop app created.
+        // The Codex window title is just "ChatGPT": the thread on screen is the route the app saves
+        // (`desktop-last-route-v1`), then the app's per-thread lock files (newest = last written),
+        // then the newest thread the desktop app created.
         let open_thread = Self::codex_open_threads().into_iter().find(|id| parsed.contains_key(id));
         let target = pinned.filter(|p| parsed.contains_key(*p)).map(String::from)
             .or_else(|| (!want.is_empty()).then(|| summaries.iter().find(|c| normalize_title(&c.title) == want).map(|c| c.id.clone())).flatten())
+            .or_else(|| route.clone().filter(|r| parsed.contains_key(r)))
             .or(open_thread)
             .or_else(|| summaries.iter().find(|c| meta.get(c.id.as_str()).map(|m| m.from_desktop()).unwrap_or(false)).map(|c| c.id.clone()))
             .or_else(|| summaries.first().map(|s| s.id.clone()))?;
         let (title, t) = parsed.get(&target)?.clone();
         let quota = if t.codex_quota.is_empty() { fallback_quota } else { t.codex_quota.clone() };
         Some(self.finalize(&target, Mode::CodexDesktop, "Codex", &title, &t.latest_model.clone(), &t, summaries, usage, preview, settings, "gpt-6.2-sol", Some(quota)))
+    }
+
+    /// Thread id of the route the Codex desktop app has on screen (`/local/<thread id>`), read from
+    /// `.codex-global-state.sqlite`, which the app rewrites as soon as another thread is opened.
+    fn codex_route(&mut self) -> Option<String> {
+        let path = &paths::get().codex_global_state;
+        let st = stat(path)?;
+        if self.codex_route.0 == Some(st) {
+            return self.codex_route.1.clone();
+        }
+        let rows = sqlite::query(
+            path,
+            "SELECT key, value FROM settings WHERE key IN ('desktop-last-route-v1', 'client-thread-bindings-v1')",
+            2,
+        )
+        .unwrap_or_default();
+        let get = |k: &str| rows.iter().find(|r| r[0].text() == k).and_then(|r| serde_json::from_str::<serde_json::Value>(&r[1].text()).ok());
+        let id = get("desktop-last-route-v1").and_then(|v| v.get("route").and_then(|r| r.as_str()).and_then(route_thread_id)).map(|id| {
+            // A thread opened before its first turn is addressed by its client id until the server id exists.
+            get("client-thread-bindings-v1").and_then(|b| b.get(&id).and_then(|x| x.as_str()).map(String::from)).unwrap_or(id)
+        });
+        self.codex_route = (Some(st), id.clone());
+        id
     }
 
     /// Thread ids the Codex app currently holds open (`thread-writer-locks/<id>.lock`), newest first.
@@ -1472,6 +1511,8 @@ impl Reader {
         v.extend(p.annotation_roots.iter().map(|r| (r.clone(), false)));
         v.extend(p.brain_roots.iter().map(|r| (r.clone(), true)));
         v.extend([
+            // ~/.claude/settings.json holds the per-model window (`/autocompact`, `/model`).
+            (p.claude_settings.parent().map(Path::to_path_buf).unwrap_or_default(), false),
             (p.claude_projects.clone(), true),
             (p.claude_cli_sessions.clone(), false),
             (p.claude_desktop_sessions.clone(), true),
@@ -1872,6 +1913,14 @@ pub fn fetch_remote_pricing() -> Option<(String, Time, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn codex_routes() {
+        assert_eq!(route_thread_id("/local/01a26f46-eb91-78f0-a62b-5a7900aa3a34").as_deref(), Some("01a26f46-eb91-78f0-a62b-5a7900aa3a34"));
+        assert_eq!(route_thread_id("/local/client-new-thread:abc?x=1").as_deref(), Some("client-new-thread:abc"));
+        assert_eq!(route_thread_id("/work/local-chatgpt:31a7"), None);
+        assert_eq!(route_thread_id("/local/"), None);
+    }
+
     #[test]
     fn titles() {
         assert_eq!(normalize_title("Build Capcut MCP cho Win — Claude"), "build capcut mcp cho win");

@@ -19,6 +19,7 @@ pub struct Paths {
     pub codex_index: PathBuf,
     pub codex_db: PathBuf,
     pub codex_wal: PathBuf,
+    pub codex_global_state: PathBuf,
     pub annotation_roots: Vec<PathBuf>,
     pub brain_roots: Vec<PathBuf>,
     pub agy_cli_brain: PathBuf,
@@ -55,6 +56,7 @@ pub fn get() -> &'static Paths {
             codex_index: codex.join("session_index.jsonl"),
             codex_db: codex.join("state_5.sqlite"),
             codex_wal: codex.join("state_5.sqlite-wal"),
+            codex_global_state: codex.join(".codex-global-state.sqlite"),
             codex_home: codex,
             annotation_roots: ["antigravity", "antigravity-ide", "antigravity-cli"]
                 .iter()

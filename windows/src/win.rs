@@ -296,7 +296,7 @@ fn relevant(raw: &[u8]) -> bool {
         let base = name.rsplit('\\').next().unwrap_or(&name);
         let hit = if base.ends_with(".sqlite") || base.ends_with(".sqlite-wal") {
             // ~/.codex also holds busy log/memory databases; only the thread index matters.
-            base.starts_with("state_")
+            base.starts_with("state_") || base == ".codex-global-state.sqlite"
         } else {
             [".jsonl", ".json", ".pbtxt"].iter().any(|e| base.ends_with(e)) || !base.contains('.')
         };

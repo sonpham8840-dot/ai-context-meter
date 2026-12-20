@@ -885,7 +885,7 @@ impl<'a> Hud<'a> {
                     });
                 });
                 tip(ui.interact(r.response.rect, Id::new("auto-window"), Sense::hover()), "Giới hạn context tự nhận",
-                    "Claude: autoCompactWindow trong ~/.claude/settings.json, hậu tố [1m] của model, hoặc mặc định model; tự nâng mức nếu phiên đã vượt. Codex: lấy từ log phiên.");
+                    "Claude: autoCompactWindow trong ~/.claude/settings.json, hậu tố [1m] của model, hoặc mặc định model; tự nâng mức nếu context hiện tại đã vượt. Codex: lấy từ log phiên.");
             }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = vec2(5.0, 0.0);
