@@ -1,6 +1,15 @@
 import AppKit
 import SwiftUI
 
+private final class SizingHostingView<Content: View>: NSHostingView<Content> {
+    var onIntrinsicSizeInvalidated: (() -> Void)?
+
+    override func invalidateIntrinsicContentSize() {
+        super.invalidateIntrinsicContentSize()
+        onIntrinsicSizeInvalidated?()
+    }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     enum MenuBarStyle: String {
@@ -11,7 +20,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private var statusItem: NSStatusItem!
     private var panel: FloatingHUDPanel!
-    private var hostingView: NSHostingView<HUDView>!
+    private var containerView: NSView!
+    private var hostingView: SizingHostingView<HUDView>!
+    private var pendingFitWork: DispatchWorkItem?
     private let store = MeterStore()
 
     private var onlyOverAIApps: Bool = UserDefaults.standard.object(forKey: "AIContextMeter.onlyOverAIApps") as? Bool ?? true
@@ -376,10 +387,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     // MARK: - Panel Sizing & Positioning
 
     private func setupFloatingPanel() {
-        hostingView = NSHostingView(rootView: HUDView(store: store))
+        hostingView = SizingHostingView(rootView: HUDView(store: store))
         if #available(macOS 13.0, *) {
-            hostingView.sizingOptions = []
+            hostingView.sizingOptions = .intrinsicContentSize
         }
+        containerView = NSView(frame: NSRect(x: 0, y: 0, width: 292, height: 340))
+        containerView.wantsLayer = false
+        hostingView.frame = containerView.bounds
+        hostingView.autoresizingMask = [.width, .height]
+        containerView.addSubview(hostingView)
+
+        hostingView.onIntrinsicSizeInvalidated = { [weak self] in
+            self?.scheduleFit(preserveTopRight: true)
+        }
+
         panel = FloatingHUDPanel(
             contentRect: NSRect(x: 0, y: 0, width: 292, height: 340),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -394,10 +415,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.level = .floating
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isMovableByWindowBackground = false
-        panel.contentView = hostingView
+        panel.contentView = containerView
 
         fitPanelToContent(preserveTopRight: false)
         restoreOrPositionTopRight()
+    }
+
+    private func scheduleFit(preserveTopRight: Bool) {
+        guard !isAdjustingFrame else { return }
+        pendingFitWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            guard let self = self, !self.isAdjustingFrame else { return }
+            self.fitPanelToContent(preserveTopRight: preserveTopRight)
+        }
+        pendingFitWork = work
+        DispatchQueue.main.async(execute: work)
     }
 
     private func ensurePanelOnVisibleScreen() {
@@ -443,10 +475,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func fitPanelToContent(preserveTopRight: Bool) {
-        hostingView.invalidateIntrinsicContentSize()
         hostingView.layoutSubtreeIfNeeded()
         let oldFrame = panel.frame
         let fitting = hostingView.fittingSize
+        guard fitting.width > 1.0 && fitting.height > 1.0 else { return }
         let newSize = NSSize(width: max(160, ceil(fitting.width)), height: max(30, ceil(fitting.height)))
 
         let anchor = preserveTopRight ? (anchorTopRight ?? NSPoint(x: oldFrame.maxX, y: oldFrame.maxY)) : nil
@@ -467,8 +499,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
 
         isAdjustingFrame = true
+        defer { isAdjustingFrame = false }
         panel.setFrame(targetFrame, display: true)
-        isAdjustingFrame = false
+        hostingView.frame = containerView.bounds
         panel.invalidateShadow()
     }
 
