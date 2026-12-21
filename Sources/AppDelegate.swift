@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var menuBarStyle: MenuBarStyle = MenuBarStyle(rawValue: UserDefaults.standard.string(forKey: "AIContextMeter.menuBarStyle") ?? "full") ?? .full
     private var userHidPanel: Bool = false
     private var isAdjustingFrame: Bool = false
+    private var anchorTopRight: NSPoint? = nil
 
     private let posTopRightXKey = "AIContextMeter.topRightX"
     private let posTopRightYKey = "AIContextMeter.topRightY"
@@ -96,13 +97,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     func windowDidMove(_ notification: Notification) {
         guard !isAdjustingFrame, let panel = panel, panel.isVisible else { return }
         let f = panel.frame
+        anchorTopRight = NSPoint(x: f.maxX, y: f.maxY)
         UserDefaults.standard.set(Double(f.maxX), forKey: posTopRightXKey)
         UserDefaults.standard.set(Double(f.maxY), forKey: posTopRightYKey)
-    }
-
-    func windowDidResize(_ notification: Notification) {
-        guard !isAdjustingFrame else { return }
-        fitPanelToContent(preserveTopRight: true)
     }
 
     // MARK: - Active App Scoping & Auto-Switching
@@ -380,6 +377,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func setupFloatingPanel() {
         hostingView = NSHostingView(rootView: HUDView(store: store))
+        if #available(macOS 13.0, *) {
+            hostingView.sizingOptions = []
+        }
         panel = FloatingHUDPanel(
             contentRect: NSRect(x: 0, y: 0, width: 292, height: 340),
             styleMask: [.borderless, .nonactivatingPanel],
@@ -420,7 +420,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 let vf = screen.visibleFrame
                 let x = min(max(vf.minX + 4, CGFloat(rx) - size.width), vf.maxX - size.width - 4)
                 let y = min(max(vf.minY + 4, CGFloat(ry) - size.height), vf.maxY - size.height - 4)
+                isAdjustingFrame = true
                 panel.setFrameOrigin(NSPoint(x: x, y: y))
+                isAdjustingFrame = false
+                anchorTopRight = NSPoint(x: x + size.width, y: y + size.height)
                 return
             }
         }
@@ -431,9 +434,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         guard let screen = NSScreen.main ?? NSScreen.screens.first else { return }
         let vf = screen.visibleFrame
         let size = panel.frame.size
-        let x = vf.maxX - size.width - 2
-        let y = vf.maxY - size.height - 2
+        let x = vf.maxX - size.width - 4
+        let y = vf.maxY - size.height - 4
+        isAdjustingFrame = true
         panel.setFrameOrigin(NSPoint(x: x, y: y))
+        isAdjustingFrame = false
+        anchorTopRight = NSPoint(x: x + size.width, y: y + size.height)
     }
 
     private func fitPanelToContent(preserveTopRight: Bool) {
@@ -443,8 +449,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let fitting = hostingView.fittingSize
         let newSize = NSSize(width: max(160, ceil(fitting.width)), height: max(30, ceil(fitting.height)))
 
-        var newX = preserveTopRight ? (oldFrame.maxX - newSize.width) : oldFrame.origin.x
-        var newY = preserveTopRight ? (oldFrame.maxY - newSize.height) : oldFrame.origin.y
+        let anchor = preserveTopRight ? (anchorTopRight ?? NSPoint(x: oldFrame.maxX, y: oldFrame.maxY)) : nil
+        var newX = anchor.map { $0.x - newSize.width } ?? oldFrame.origin.x
+        var newY = anchor.map { $0.y - newSize.height } ?? oldFrame.origin.y
 
         if let vf = (panel.screen ?? NSScreen.main ?? NSScreen.screens.first)?.visibleFrame {
             newX = min(max(vf.minX + 4, newX), vf.maxX - newSize.width - 4)
@@ -611,6 +618,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func resetPosition() {
         UserDefaults.standard.removeObject(forKey: posTopRightXKey)
         UserDefaults.standard.removeObject(forKey: posTopRightYKey)
+        anchorTopRight = nil
         userHidPanel = false
         fitPanelToContent(preserveTopRight: false)
         positionTopRight()
