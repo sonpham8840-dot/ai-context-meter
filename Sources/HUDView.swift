@@ -1,16 +1,151 @@
 import SwiftUI
 
-// MARK: - Unified Linear / Raycast Pro HUD
+// MARK: - Unified Multi-Style HUD (Classic, Liquid Glass, Control Center Bento, Pro Studio)
+
+private struct HUDPanelBackdropModifier: ViewModifier {
+    let style: HUDStyle
+    let isDark: Bool
+    let isCollapsed: Bool
+    let panelBg: Color
+    let borderOuter: Color
+    let topHighlight: Color
+
+    func body(content: Content) -> some View {
+        let radius: CGFloat = {
+            switch style {
+            case .classic: return isCollapsed ? 16 : 12
+            case .liquidGlass: return isCollapsed ? 22 : 22
+            case .controlCenter: return isCollapsed ? 20 : 20
+            case .studioHUD: return isCollapsed ? 16 : 14
+            }
+        }()
+
+        switch style {
+        case .classic:
+            content
+                .background(panelBg)
+                .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(borderOuter, lineWidth: 0.5)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [topHighlight, .clear],
+                                startPoint: .top,
+                                endPoint: .center
+                            ),
+                            lineWidth: 0.5
+                        )
+                )
+        case .liquidGlass:
+            #if compiler(>=6.2)
+            if #available(macOS 26.0, *) {
+                if isCollapsed {
+                    content
+                        .glassEffect(.regular, in: Capsule())
+                } else {
+                    content
+                        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+                }
+            } else {
+                content
+                    .background(.ultraThinMaterial)
+                    .background(isDark ? Color.white.opacity(0.04) : Color.white.opacity(0.22))
+                    .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: radius, style: .continuous)
+                            .strokeBorder(
+                                LinearGradient(
+                                    colors: [Color.white.opacity(isDark ? 0.28 : 0.72), Color.white.opacity(isDark ? 0.06 : 0.16)],
+                                    startPoint: .topLeading,
+                                    endPoint: .bottomTrailing
+                                ),
+                                lineWidth: 0.75
+                            )
+                    )
+            }
+            #else
+            content
+                .background(.ultraThinMaterial)
+                .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(topHighlight, lineWidth: 0.75)
+                )
+            #endif
+        case .controlCenter:
+            content
+                .background(.regularMaterial)
+                .background(isDark ? Color.black.opacity(0.18) : Color.white.opacity(0.28))
+                .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [Color.white.opacity(isDark ? 0.22 : 0.65), borderOuter],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            ),
+                            lineWidth: 0.7
+                        )
+                )
+        case .studioHUD:
+            content
+                .background(.ultraThinMaterial)
+                .background(Color(red: 0.055, green: 0.060, blue: 0.072).opacity(0.84))
+                .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .strokeBorder(
+                            LinearGradient(
+                                colors: [Color.white.opacity(0.24), .clear],
+                                startPoint: .top,
+                                endPoint: .center
+                            ),
+                            lineWidth: 0.5
+                        )
+                )
+        }
+    }
+}
 
 struct HUDView: View {
     @ObservedObject var store: MeterStore
     @Environment(\.colorScheme) private var colorScheme
 
+    private var hudStyle: HUDStyle { store.hudStyle }
+
     private var isDark: Bool {
+        if hudStyle == .studioHUD { return true }
         switch store.themeMode {
         case .dark: return true
         case .light: return false
         case .auto: return store.systemIsDark || colorScheme == .dark
+        }
+    }
+
+    private var panelWidth: CGFloat {
+        switch hudStyle {
+        case .classic: return 292
+        case .liquidGlass: return 296
+        case .controlCenter: return 304
+        case .studioHUD: return 256
+        }
+    }
+
+    private var innerCornerRadius: CGFloat {
+        switch hudStyle {
+        case .classic: return 7
+        case .liquidGlass: return 14
+        case .controlCenter: return 13
+        case .studioHUD: return 8
         }
     }
 
@@ -33,15 +168,40 @@ struct HUDView: View {
     }
 
     private var surfaceBg: Color {
-        isDark ? Color(red: 0.115, green: 0.122, blue: 0.140) : Color(red: 0.942, green: 0.946, blue: 0.958)
+        switch hudStyle {
+        case .classic:
+            return isDark ? Color(red: 0.115, green: 0.122, blue: 0.140) : Color(red: 0.942, green: 0.946, blue: 0.958)
+        case .liquidGlass:
+            return isDark ? Color.white.opacity(0.085) : Color.white.opacity(0.46)
+        case .controlCenter:
+            return isDark ? Color.white.opacity(0.095) : Color.white.opacity(0.62)
+        case .studioHUD:
+            return Color.white.opacity(0.075)
+        }
     }
 
     private var footerBg: Color {
-        isDark ? Color(red: 0.095, green: 0.100, blue: 0.116) : Color(red: 0.956, green: 0.960, blue: 0.970)
+        switch hudStyle {
+        case .classic:
+            return isDark ? Color(red: 0.095, green: 0.100, blue: 0.116) : Color(red: 0.956, green: 0.960, blue: 0.970)
+        case .liquidGlass:
+            return isDark ? Color.white.opacity(0.04) : Color.white.opacity(0.22)
+        case .controlCenter:
+            return isDark ? Color.black.opacity(0.14) : Color.black.opacity(0.035)
+        case .studioHUD:
+            return Color.black.opacity(0.22)
+        }
     }
 
     private var activeTabBg: Color {
-        isDark ? Color(red: 0.180, green: 0.190, blue: 0.218) : Color.white
+        switch hudStyle {
+        case .classic:
+            return isDark ? Color(red: 0.180, green: 0.190, blue: 0.218) : Color.white
+        case .liquidGlass, .controlCenter:
+            return isDark ? Color.white.opacity(0.18) : Color.white.opacity(0.88)
+        case .studioHUD:
+            return Color.white.opacity(0.16)
+        }
     }
 
     private var borderOuter: Color {
@@ -77,7 +237,6 @@ struct HUDView: View {
     }
 
     var body: some View {
-        let radius: CGFloat = store.isCollapsed ? 16 : 12
         Group {
             if store.isCollapsed {
                 collapsedPill
@@ -85,24 +244,19 @@ struct HUDView: View {
                 expandedCard
             }
         }
-        .background(panelBg)
-        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(borderOuter, lineWidth: 0.5)
+        .modifier(HUDPanelBackdropModifier(
+            style: hudStyle,
+            isDark: isDark,
+            isCollapsed: store.isCollapsed,
+            panelBg: panelBg,
+            borderOuter: borderOuter,
+            topHighlight: topHighlight
+        ))
+        .preferredColorScheme(
+            hudStyle == .studioHUD
+                ? .dark
+                : (store.themeMode == .auto ? (store.systemIsDark ? .dark : .light) : store.themeMode.swiftUIScheme)
         )
-        .overlay(
-            RoundedRectangle(cornerRadius: radius, style: .continuous)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [topHighlight, .clear],
-                        startPoint: .top,
-                        endPoint: .center
-                    ),
-                    lineWidth: 0.5
-                )
-        )
-        .preferredColorScheme(store.themeMode == .auto ? (store.systemIsDark ? .dark : .light) : store.themeMode.swiftUIScheme)
     }
 
     private func levelColor(_ pct: Double) -> Color {
@@ -385,28 +539,31 @@ struct HUDView: View {
             .padding(.bottom, 6)
 
             if let s = store.snapshot {
-                // Row 2: Linear-style Underline Tab Strip + Compact Source Badge
-                VStack(spacing: 0) {
-                    HStack(alignment: .center, spacing: 14) {
-                        ForEach(HUDTab.allCases, id: \.self) { tab in
-                            Button(action: {
-                                store.activeTab = tab
-                                if tab == .usage && s.mode == .antigravity { store.refreshQuota() }
-                            }) {
-                                VStack(spacing: 5) {
+                // Row 2: Adaptive Tab Bar (Underline for Classic/Studio, Pill Switcher for Glass/Bento)
+                if hudStyle == .liquidGlass || hudStyle == .controlCenter {
+                    HStack(spacing: 8) {
+                        HStack(spacing: 2) {
+                            ForEach(HUDTab.allCases, id: \.self) { tab in
+                                Button(action: {
+                                    store.activeTab = tab
+                                    if tab == .usage && s.mode == .antigravity { store.refreshQuota() }
+                                }) {
                                     Text(tab.rawValue)
-                                        .font(.system(size: 11, weight: store.activeTab == tab ? .semibold : .medium))
+                                        .font(.system(size: 10.5, weight: store.activeTab == tab ? .semibold : .medium))
                                         .foregroundStyle(store.activeTab == tab ? Color.primary : Color.secondary)
-                                    Rectangle()
-                                        .fill(store.activeTab == tab ? activeAccent : Color.clear)
-                                        .frame(height: 1.5)
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 3.5)
+                                        .background(store.activeTab == tab ? activeTabBg : Color.clear)
                                         .clipShape(Capsule())
+                                        .contentShape(Capsule())
                                 }
-                                .fixedSize(horizontal: true, vertical: false)
-                                .contentShape(Rectangle())
+                                .buttonStyle(.plain)
                             }
-                            .buttonStyle(.plain)
                         }
+                        .padding(2)
+                        .background(surfaceBg)
+                        .clipShape(Capsule())
+                        .overlay(Capsule().stroke(hairlineColor, lineWidth: 0.5))
 
                         Spacer()
 
@@ -414,15 +571,11 @@ struct HUDView: View {
                             .font(.system(size: 8.5, weight: .bold, design: .monospaced))
                             .tracking(0.5)
                             .foregroundStyle(isClaudeActive ? claudeAccent : (isCodexActive ? codexAccent : .secondary))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2.5)
                             .background(surfaceBg)
-                            .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                    .stroke(hairlineColor, lineWidth: 0.5)
-                            )
-                            .padding(.bottom, 4)
+                            .clipShape(Capsule())
+                            .overlay(Capsule().stroke(hairlineColor, lineWidth: 0.5))
                             .hudTooltip(
                                 title: "Nguồn: \(s.sourceLabel)",
                                 detail: "Tự bắt phiên theo app đang mở (Antigravity / Claude / Codex / Terminal / VS Code).",
@@ -431,8 +584,56 @@ struct HUDView: View {
                             )
                     }
                     .padding(.horizontal, 13)
+                    .padding(.bottom, 4)
+                } else {
+                    VStack(spacing: 0) {
+                        HStack(alignment: .center, spacing: 14) {
+                            ForEach(HUDTab.allCases, id: \.self) { tab in
+                                Button(action: {
+                                    store.activeTab = tab
+                                    if tab == .usage && s.mode == .antigravity { store.refreshQuota() }
+                                }) {
+                                    VStack(spacing: 5) {
+                                        Text(tab.rawValue)
+                                            .font(.system(size: 11, weight: store.activeTab == tab ? .semibold : .medium))
+                                            .foregroundStyle(store.activeTab == tab ? Color.primary : Color.secondary)
+                                        Rectangle()
+                                            .fill(store.activeTab == tab ? activeAccent : Color.clear)
+                                            .frame(height: 1.5)
+                                            .clipShape(Capsule())
+                                    }
+                                    .fixedSize(horizontal: true, vertical: false)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                            }
 
-                    hairline
+                            Spacer()
+
+                            Text(sourceShortBadge(s.sourceLabel))
+                                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                                .tracking(0.5)
+                                .foregroundStyle(isClaudeActive ? claudeAccent : (isCodexActive ? codexAccent : .secondary))
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(surfaceBg)
+                                .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .stroke(hairlineColor, lineWidth: 0.5)
+                                )
+                                .padding(.bottom, 4)
+                                .hudTooltip(
+                                    title: "Nguồn: \(s.sourceLabel)",
+                                    detail: "Tự bắt phiên theo app đang mở (Antigravity / Claude / Codex / Terminal / VS Code).",
+                                    alignTop: false,
+                                    activeTip: $store.activeTip
+                                )
+                        }
+                        .padding(.horizontal, 13)
+
+                        hairline
+                    }
                 }
 
                 VStack(alignment: .leading, spacing: 0) {
@@ -475,8 +676,12 @@ struct HUDView: View {
         }
         .animation(.easeOut(duration: 0.12), value: store.activeTip)
         .animation(.easeOut(duration: 0.15), value: store.snapshot?.conversationId)
-        .frame(width: 292)
+        .frame(width: panelWidth)
         .onChange(of: store.activeTab) {
+            store.activeTip = nil
+            store.onResizeNeeded?()
+        }
+        .onChange(of: store.hudStyle) {
             store.activeTip = nil
             store.onResizeNeeded?()
         }
@@ -506,11 +711,21 @@ struct HUDView: View {
         .padding(.vertical, 5.5)
         .frame(maxWidth: 215, alignment: .leading)
         .fixedSize(horizontal: false, vertical: true)
-        .background(isDark ? Color(red: 0.135, green: 0.143, blue: 0.168) : Color.white)
-        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .background(
+            Group {
+                if hudStyle == .liquidGlass || hudStyle == .controlCenter {
+                    RoundedRectangle(cornerRadius: hudStyle == .liquidGlass ? 10 : 8, style: .continuous)
+                        .fill(.regularMaterial)
+                } else {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(isDark ? Color(red: 0.135, green: 0.143, blue: 0.168) : Color.white)
+                }
+            }
+        )
+        .clipShape(RoundedRectangle(cornerRadius: hudStyle == .liquidGlass ? 10 : 7, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .stroke(isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.12), lineWidth: 0.5)
+            RoundedRectangle(cornerRadius: hudStyle == .liquidGlass ? 10 : 7, style: .continuous)
+                .stroke(isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.12), lineWidth: 0.5)
         )
         .shadow(color: Color.black.opacity(isDark ? 0.32 : 0.12), radius: 6, x: 0, y: 2)
     }
@@ -519,94 +734,17 @@ struct HUDView: View {
 
     @ViewBuilder
     private func contextTabContent(_ s: ContextSnapshot) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            // Hero Telemetry Row
-            VStack(alignment: .leading, spacing: 7) {
-                HStack(alignment: .bottom, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("CONTEXT")
-                            .font(.system(size: 8.5, weight: .bold))
-                            .tracking(0.8)
-                            .foregroundStyle(.tertiary)
-                        Text("\(String(format: s.contextPercent < 10 ? "%.1f" : "%.0f", s.contextPercent))%")
-                            .font(.system(size: 22, weight: .bold, design: .monospaced))
-                            .monospacedDigit()
-                            .foregroundStyle(levelColor(s.contextPercent))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                        Text("\(Fmt.tokens(s.currentContextTokens)) / \(Fmt.tokens(s.contextWindow))")
-                            .font(.system(size: 10, weight: .medium, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    .hudTooltip(
-                        title: "Ngữ cảnh (Context)",
-                        detail: "\(Fmt.tokens(s.currentContextTokens)) / \(Fmt.tokens(s.contextWindow)) · Compact khi gần 80–100%.",
-                        alignTop: false,
-                        activeTip: $store.activeTip
-                    )
-
-                    Spacer(minLength: 8)
-
-                    VStack(alignment: .trailing, spacing: 2) {
-                        Text(s.isSimulating ? "SIMULATED" : "SESSION COST")
-                            .font(.system(size: 8.5, weight: .bold))
-                            .tracking(0.8)
-                            .foregroundStyle(s.isSimulating ? activeAccent : Color.secondary.opacity(0.65))
-                        Text(Fmt.usd(s.totalUsd))
-                            .font(.system(size: 19, weight: .bold, design: .monospaced))
-                            .monospacedDigit()
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.75)
-                        Text(Fmt.vnd(s.totalUsd * s.usdToVnd))
-                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(vndGreen)
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                    }
-                    .hudTooltip(
-                        title: s.isSimulating ? "Chi phí giả lập" : "Chi phí phiên (API)",
-                        detail: s.cacheWriteUsd > 0
-                            ? "In \(Fmt.usd(s.inputUsd)) · CW \(Fmt.usd(s.cacheWriteUsd)) · CR \(Fmt.usd(s.cacheUsd)) · Out \(Fmt.usd(s.outputUsd))."
-                            : "In \(Fmt.usd(s.inputUsd)) · Cache \(Fmt.usd(s.cacheUsd)) · Out \(Fmt.usd(s.outputUsd)).",
-                        alignTop: false,
-                        activeTip: $store.activeTip
-                    )
-                }
-
-                precisionTickBar(s)
-                    .hudTooltip(
-                        title: "Phân bổ lượt gần nhất",
-                        detail: s.lastCacheWriteTokens > 0
-                            ? "Xanh: Input (\(Fmt.tokens(s.lastInputTokens))) · Cam: CW (\(Fmt.tokens(s.lastCacheWriteTokens))) · Lá: CR (\(Fmt.tokens(s.lastCacheTokens))) · Tím: Out (\(Fmt.tokens(s.lastOutputTokens)))."
-                            : "Xanh dương: Input (\(Fmt.tokens(s.lastInputTokens))) · Lá: Cache (\(Fmt.tokens(s.lastCacheTokens))) · Tím: Out (\(Fmt.tokens(s.lastOutputTokens))).",
-                        alignTop: false,
-                        activeTip: $store.activeTip
-                    )
-
-                HStack(spacing: 4) {
-                    Text("Next ~\(Fmt.usd(s.oneTurnCachedUsd))")
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .hudTooltip(
-                            title: "Ước tính lượt kế tiếp",
-                            detail: "Có Cache: ~\(Fmt.usd(s.oneTurnCachedUsd)) · Không Cache: ~\(Fmt.usd(s.oneTurnUncachedUsd)).",
-                            alignTop: false,
-                            activeTip: $store.activeTip
-                        )
-                    Spacer(minLength: 4)
-                    Text("Output \(Fmt.tokens(s.totalOutputTokens))")
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .hudTooltip(
-                            title: "Tổng Output phiên",
-                            detail: "\(Fmt.tokens(s.totalOutputTokens)) tokens · \(Fmt.usd(s.outputUsd)) (\(Fmt.vnd(s.outputUsd * s.usdToVnd, compact: true))).",
-                            alignTop: false,
-                            activeTip: $store.activeTip
-                        )
-                }
+        VStack(alignment: .leading, spacing: hudStyle == .studioHUD ? 8 : 10) {
+            // Style-Adaptive Hero Telemetry
+            switch hudStyle {
+            case .classic:
+                classicHeroSection(s)
+            case .liquidGlass:
+                liquidGlassHeroSection(s)
+            case .controlCenter:
+                controlCenterBentoHero(s)
+            case .studioHUD:
+                studioHeroSection(s)
             }
 
             if !s.sessionByModel.isEmpty {
@@ -763,6 +901,37 @@ struct HUDView: View {
                             .background(surfaceBg)
                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
+
+                        HStack(spacing: 6) {
+                            Text("Kiểu")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            HStack(spacing: 2) {
+                                ForEach(HUDStyle.allCases, id: \.self) { style in
+                                    Button(action: { store.setHUDStyle(style) }) {
+                                        Text(style.label)
+                                            .font(.system(size: 9.5, weight: store.hudStyle == style ? .semibold : .regular))
+                                            .foregroundStyle(store.hudStyle == style ? Color.primary : Color.secondary)
+                                            .padding(.horizontal, 5.5)
+                                            .padding(.vertical, 3)
+                                            .background(store.hudStyle == style ? activeTabBg : Color.clear)
+                                            .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(2)
+                            .background(surfaceBg)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        }
+                        .hudTooltip(
+                            title: "Kiểu giao diện HUD",
+                            detail: "Classic (Matte) · Glass (Apple Liquid Glass) · Bento (Control Center & Ring) · Studio (Tối gọn).",
+                            alignTop: true,
+                            activeTip: $store.activeTip
+                        )
 
                         HStack(spacing: 6) {
                             Text("Giới hạn")
@@ -974,6 +1143,332 @@ struct HUDView: View {
         }
     }
 
+    // MARK: Style-Specific Hero Sections
+
+    private func classicHeroSection(_ s: ContextSnapshot) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .bottom, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("CONTEXT")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .tracking(0.8)
+                        .foregroundStyle(.tertiary)
+                    Text("\(String(format: s.contextPercent < 10 ? "%.1f" : "%.0f", s.contextPercent))%")
+                        .font(.system(size: 22, weight: .bold, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(levelColor(s.contextPercent))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                    Text("\(Fmt.tokens(s.currentContextTokens)) / \(Fmt.tokens(s.contextWindow))")
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .hudTooltip(
+                    title: "Ngữ cảnh (Context)",
+                    detail: "\(Fmt.tokens(s.currentContextTokens)) / \(Fmt.tokens(s.contextWindow)) · Compact khi gần 80–100%.",
+                    alignTop: false,
+                    activeTip: $store.activeTip
+                )
+
+                Spacer(minLength: 8)
+
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(s.isSimulating ? "SIMULATED" : "SESSION COST")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .tracking(0.8)
+                        .foregroundStyle(s.isSimulating ? activeAccent : Color.secondary.opacity(0.65))
+                    Text(Fmt.usd(s.totalUsd))
+                        .font(.system(size: 19, weight: .bold, design: .monospaced))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    Text(Fmt.vnd(s.totalUsd * s.usdToVnd))
+                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(vndGreen)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                }
+                .hudTooltip(
+                    title: s.isSimulating ? "Chi phí giả lập" : "Chi phí phiên (API)",
+                    detail: s.cacheWriteUsd > 0
+                        ? "In \(Fmt.usd(s.inputUsd)) · CW \(Fmt.usd(s.cacheWriteUsd)) · CR \(Fmt.usd(s.cacheUsd)) · Out \(Fmt.usd(s.outputUsd))."
+                        : "In \(Fmt.usd(s.inputUsd)) · Cache \(Fmt.usd(s.cacheUsd)) · Out \(Fmt.usd(s.outputUsd)).",
+                    alignTop: false,
+                    activeTip: $store.activeTip
+                )
+            }
+
+            precisionTickBar(s)
+                .hudTooltip(
+                    title: "Phân bổ lượt gần nhất",
+                    detail: s.lastCacheWriteTokens > 0
+                        ? "Xanh: Input (\(Fmt.tokens(s.lastInputTokens))) · Cam: CW (\(Fmt.tokens(s.lastCacheWriteTokens))) · Lá: CR (\(Fmt.tokens(s.lastCacheTokens))) · Tím: Out (\(Fmt.tokens(s.lastOutputTokens)))."
+                        : "Xanh dương: Input (\(Fmt.tokens(s.lastInputTokens))) · Lá: Cache (\(Fmt.tokens(s.lastCacheTokens))) · Tím: Out (\(Fmt.tokens(s.lastOutputTokens))).",
+                    alignTop: false,
+                    activeTip: $store.activeTip
+                )
+
+            HStack(spacing: 4) {
+                Text("Next ~\(Fmt.usd(s.oneTurnCachedUsd))")
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .hudTooltip(
+                        title: "Ước tính lượt kế tiếp",
+                        detail: "Có Cache: ~\(Fmt.usd(s.oneTurnCachedUsd)) · Không Cache: ~\(Fmt.usd(s.oneTurnUncachedUsd)).",
+                        alignTop: false,
+                        activeTip: $store.activeTip
+                    )
+                Spacer(minLength: 4)
+                Text("Output \(Fmt.tokens(s.totalOutputTokens))")
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .hudTooltip(
+                        title: "Tổng Output phiên",
+                        detail: "\(Fmt.tokens(s.totalOutputTokens)) tokens · \(Fmt.usd(s.outputUsd)) (\(Fmt.vnd(s.outputUsd * s.usdToVnd, compact: true))).",
+                        alignTop: false,
+                        activeTip: $store.activeTip
+                    )
+            }
+        }
+    }
+
+    private func liquidGlassHeroSection(_ s: ContextSnapshot) -> some View {
+        let frac = min(1.0, max(0.0, s.contextPercent / 100.0))
+        let col = levelColor(s.contextPercent)
+        return VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .top, spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("CONTEXT")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .tracking(0.8)
+                        .foregroundStyle(.secondary)
+                    Text("\(String(format: s.contextPercent < 10 ? "%.1f" : "%.0f", s.contextPercent))%")
+                        .font(.system(size: 26, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(col)
+                        .lineLimit(1)
+                    Text("\(Fmt.tokens(s.currentContextTokens)) / \(Fmt.tokens(s.contextWindow))")
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .hudTooltip(
+                    title: "Ngữ cảnh (Context)",
+                    detail: "\(Fmt.tokens(s.currentContextTokens)) / \(Fmt.tokens(s.contextWindow)) · Compact khi gần 80–100%.",
+                    alignTop: false,
+                    activeTip: $store.activeTip
+                )
+
+                Spacer(minLength: 6)
+
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(s.isSimulating ? "SIMULATED" : "SESSION COST")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .tracking(0.8)
+                        .foregroundStyle(s.isSimulating ? activeAccent : .secondary)
+                    Text(Fmt.usd(s.totalUsd))
+                        .font(.system(size: 20, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                    Text(Fmt.vnd(s.totalUsd * s.usdToVnd))
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundStyle(vndGreen)
+                        .lineLimit(1)
+                }
+                .hudTooltip(
+                    title: s.isSimulating ? "Chi phí giả lập" : "Chi phí phiên (API)",
+                    detail: s.cacheWriteUsd > 0
+                        ? "In \(Fmt.usd(s.inputUsd)) · CW \(Fmt.usd(s.cacheWriteUsd)) · CR \(Fmt.usd(s.cacheUsd)) · Out \(Fmt.usd(s.outputUsd))."
+                        : "In \(Fmt.usd(s.inputUsd)) · Cache \(Fmt.usd(s.cacheUsd)) · Out \(Fmt.usd(s.outputUsd)).",
+                    alignTop: false,
+                    activeTip: $store.activeTip
+                )
+            }
+
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.primary.opacity(isDark ? 0.14 : 0.10))
+                    Capsule()
+                        .fill(LinearGradient(colors: [col, activeAccent], startPoint: .leading, endPoint: .trailing))
+                        .frame(width: max(6, geo.size.width * CGFloat(frac)))
+                }
+            }
+            .frame(height: 7)
+
+            HStack {
+                Text("Next ~\(Fmt.usd(s.oneTurnCachedUsd))")
+                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text("Out \(Fmt.tokens(s.totalOutputTokens))")
+                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(11)
+        .background(surfaceBg)
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(Color.white.opacity(isDark ? 0.16 : 0.55), lineWidth: 0.6)
+        )
+    }
+
+    private func controlCenterBentoHero(_ s: ContextSnapshot) -> some View {
+        let frac = min(1.0, max(0.0, s.contextPercent / 100.0))
+        let col = levelColor(s.contextPercent)
+        return HStack(spacing: 8) {
+            // Left Bento Tile: Apple Battery/Activity Ring Gauge
+            VStack(spacing: 5) {
+                ZStack {
+                    Circle()
+                        .stroke(Color.primary.opacity(isDark ? 0.13 : 0.10), lineWidth: 7)
+                    Circle()
+                        .trim(from: 0, to: CGFloat(max(frac > 0 ? 0.02 : 0.0, frac)))
+                        .stroke(
+                            col,
+                            style: StrokeStyle(lineWidth: 7, lineCap: .round)
+                        )
+                        .rotationEffect(.degrees(-90))
+                    VStack(spacing: 0) {
+                        Text("\(String(format: s.contextPercent < 10 ? "%.1f" : "%.0f", s.contextPercent))%")
+                            .font(.system(size: 16, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .foregroundStyle(col)
+                        Text("CTX")
+                            .font(.system(size: 7.5, weight: .bold))
+                            .tracking(0.6)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .frame(width: 66, height: 66)
+
+                Text("\(Fmt.tokens(s.currentContextTokens))/\(Fmt.tokens(s.contextWindow))")
+                    .font(.system(size: 8.5, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 9)
+            .padding(.horizontal, 6)
+            .background(surfaceBg)
+            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(hairlineColor, lineWidth: 0.5))
+            .hudTooltip(
+                title: "Vòng đo Context",
+                detail: "\(Fmt.tokens(s.currentContextTokens)) / \(Fmt.tokens(s.contextWindow)) · Compact khi gần 80–100%.",
+                alignTop: false,
+                activeTip: $store.activeTip
+            )
+
+            // Right Bento Tile: Cost & Next Turn
+            VStack(alignment: .leading, spacing: 4) {
+                Text(s.isSimulating ? "SIMULATED" : "SESSION COST")
+                    .font(.system(size: 8, weight: .bold))
+                    .tracking(0.7)
+                    .foregroundStyle(s.isSimulating ? activeAccent : Color.secondary.opacity(0.65))
+                Text(Fmt.usd(s.totalUsd))
+                    .font(.system(size: 20, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                Text(Fmt.vnd(s.totalUsd * s.usdToVnd))
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(vndGreen)
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                HStack(spacing: 4) {
+                    Text("Next ~\(Fmt.usd(s.oneTurnCachedUsd))")
+                        .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 2)
+                        .background(Color.primary.opacity(isDark ? 0.08 : 0.055))
+                        .clipShape(Capsule())
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .padding(10)
+            .background(surfaceBg)
+            .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(hairlineColor, lineWidth: 0.5))
+            .hudTooltip(
+                title: "Chi phí phiên (API)",
+                detail: s.cacheWriteUsd > 0
+                    ? "In \(Fmt.usd(s.inputUsd)) · CW \(Fmt.usd(s.cacheWriteUsd)) · CR \(Fmt.usd(s.cacheUsd)) · Out \(Fmt.usd(s.outputUsd))."
+                    : "In \(Fmt.usd(s.inputUsd)) · Cache \(Fmt.usd(s.cacheUsd)) · Out \(Fmt.usd(s.outputUsd)).",
+                alignTop: false,
+                activeTip: $store.activeTip
+            )
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func studioHeroSection(_ s: ContextSnapshot) -> some View {
+        let frac = min(1.0, max(0.0, s.contextPercent / 100.0))
+        let col = levelColor(s.contextPercent)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("\(String(format: s.contextPercent < 10 ? "%.1f" : "%.0f", s.contextPercent))%")
+                    .font(.system(size: 20, weight: .bold, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(col)
+                Text("\(Fmt.tokens(s.currentContextTokens))/\(Fmt.tokens(s.contextWindow))")
+                    .font(.system(size: 9.5, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Text(Fmt.usd(s.totalUsd))
+                    .font(.system(size: 16, weight: .bold, design: .monospaced))
+                    .monospacedDigit()
+            }
+
+            // Precision Studio Ruler Meter
+            VStack(spacing: 2) {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                            .fill(Color.white.opacity(0.11))
+                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                            .fill(col)
+                            .frame(width: max(2, geo.size.width * CGFloat(frac)))
+                    }
+                }
+                .frame(height: 4)
+
+                HStack {
+                    ForEach(["0", "25", "50", "75", "100%"], id: \.self) { mark in
+                        Text(mark)
+                            .font(.system(size: 7, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                        if mark != "100%" { Spacer() }
+                    }
+                }
+            }
+
+            HStack {
+                Text(Fmt.vnd(s.totalUsd * s.usdToVnd))
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(vndGreen)
+                Spacer()
+                Text("Next ~\(Fmt.usd(s.oneTurnCachedUsd))")
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .hudTooltip(
+            title: "Pro Studio Meter",
+            detail: "In \(Fmt.usd(s.inputUsd)) · Cache \(Fmt.usd(s.cacheUsd)) · Out \(Fmt.usd(s.outputUsd)) (\(Fmt.tokens(s.totalOutputTokens)) tok).",
+            alignTop: false,
+            activeTip: $store.activeTip
+        )
+    }
+
     // MARK: Precision 28-Tick Context Bar
 
     private func precisionTickBar(_ s: ContextSnapshot) -> some View {
@@ -1033,6 +1528,105 @@ struct HUDView: View {
         let freeTok = max(0, s.contextWindow - s.currentContextTokens)
         let freePct = max(0, 100.0 - s.contextPercent)
 
+        if hudStyle == .controlCenter || hudStyle == .liquidGlass {
+            let tileCorner: CGFloat = hudStyle == .liquidGlass ? 11 : 10
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("CACHE HIT")
+                        .font(.system(size: 7.5, weight: .bold))
+                        .tracking(0.5)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                    Text("\(Int(cacheHitPct.rounded()))%")
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .foregroundStyle(cacheColor)
+                        .lineLimit(1)
+                    Text(s.cacheSavingsUsd > 0.001 ? "-\(Fmt.usd(s.cacheSavingsUsd))" : Fmt.tokens(s.totalCacheTokens))
+                        .font(.system(size: 8.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6.5)
+                .background(surfaceBg)
+                .clipShape(RoundedRectangle(cornerRadius: tileCorner, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: tileCorner, style: .continuous).stroke(hairlineColor, lineWidth: 0.5))
+                .hudTooltip(
+                    title: "Tỷ lệ Prompt Cache",
+                    detail: "\(Int(cacheHitPct.rounded()))% đọc từ cache · Tiết kiệm \(Fmt.usd(s.cacheSavingsUsd)).",
+                    alignTop: true,
+                    activeTip: $store.activeTip
+                )
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("TRỐNG")
+                        .font(.system(size: 7.5, weight: .bold))
+                        .tracking(0.5)
+                        .foregroundStyle(.tertiary)
+                        .lineLimit(1)
+                    Text(Fmt.tokens(freeTok))
+                        .font(.system(size: 12, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .lineLimit(1)
+                    Text(String(format: "%.0f%% còn", freePct))
+                        .font(.system(size: 8.5, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6.5)
+                .background(surfaceBg)
+                .clipShape(RoundedRectangle(cornerRadius: tileCorner, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: tileCorner, style: .continuous).stroke(hairlineColor, lineWidth: 0.5))
+                .hudTooltip(
+                    title: "Context còn trống",
+                    detail: "Còn \(Fmt.tokens(freeTok)) tokens (\(String(format: "%.1f", freePct))%) trước giới hạn.",
+                    alignTop: true,
+                    activeTip: $store.activeTip
+                )
+
+                Button(action: {
+                    store.activeTab = .usage
+                    if s.mode == .antigravity { store.refreshQuota() }
+                }) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("HÔM NAY")
+                            .font(.system(size: 7.5, weight: .bold))
+                            .tracking(0.5)
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                        Text(Fmt.usd(s.usage.today.usd))
+                            .font(.system(size: 12, weight: .bold, design: .rounded))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        Text(Fmt.vnd(s.usage.today.usd * s.usdToVnd, compact: true))
+                            .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(vndGreen)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6.5)
+                    .background(surfaceBg)
+                    .clipShape(RoundedRectangle(cornerRadius: tileCorner, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: tileCorner, style: .continuous).stroke(hairlineColor, lineWidth: 0.5))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .hudTooltip(
+                    title: "Chi tiêu hôm nay",
+                    detail: "\(s.usage.today.calls) calls · \(Fmt.tokens(s.usage.today.tokens)) tok · Bấm mở Usage.",
+                    alignTop: true,
+                    activeTip: $store.activeTip
+                )
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        } else {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("CACHE HIT")
@@ -1129,11 +1723,12 @@ struct HUDView: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .background(surfaceBg)
-        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: innerCornerRadius, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+            RoundedRectangle(cornerRadius: innerCornerRadius, style: .continuous)
                 .stroke(hairlineColor, lineWidth: 0.5)
         )
+        }
     }
 
     // MARK: Pinned Footer (Always Visible)

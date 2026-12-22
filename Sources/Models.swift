@@ -275,6 +275,31 @@ enum ThemeMode: String, CaseIterable {
     }
 }
 
+enum HUDStyle: String, CaseIterable {
+    case classic = "classic"
+    case liquidGlass = "liquidGlass"
+    case controlCenter = "controlCenter"
+    case studioHUD = "studioHUD"
+
+    var label: String {
+        switch self {
+        case .classic: return "Classic"
+        case .liquidGlass: return "Glass"
+        case .controlCenter: return "Bento"
+        case .studioHUD: return "Studio"
+        }
+    }
+
+    var menuTitle: String {
+        switch self {
+        case .classic: return "Classic Pro (Linear / Matte)"
+        case .liquidGlass: return "Liquid Glass (Apple HIG)"
+        case .controlCenter: return "Control Center (Bento & Ring)"
+        case .studioHUD: return "Pro Studio HUD (Tối gọn)"
+        }
+    }
+}
+
 struct ContextSnapshot: Equatable {
     let conversationId: String
     let mode: FrontmostMode

@@ -56,6 +56,7 @@ final class MeterStore: ObservableObject {
     @Published var activeTab: HUDTab = .context
     @Published var frontmostMode: FrontmostMode = .antigravity
     @Published var themeMode: ThemeMode = ThemeMode(rawValue: UserDefaults.standard.string(forKey: "AIContextMeter.themeMode") ?? "auto") ?? .auto
+    @Published var hudStyle: HUDStyle = HUDStyle(rawValue: UserDefaults.standard.string(forKey: "AIContextMeter.hudStyle") ?? "classic") ?? .classic
     @Published var systemIsDark: Bool = UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
     @Published var quotaStatus: QuotaStatus = .idle
     @Published var copiedAgyCmd: Bool = false
@@ -77,6 +78,7 @@ final class MeterStore: ObservableObject {
     var onMenuBarUpdate: ((ContextSnapshot?) -> Void)?
     var onAlwaysOnTopChanged: ((Bool) -> Void)?
     var onThemeModeChanged: ((ThemeMode) -> Void)?
+    var onHUDStyleChanged: ((HUDStyle) -> Void)?
     var onHideRequested: (() -> Void)?
     var onResizeNeeded: (() -> Void)?
     var onRequestKeyFocus: (() -> Void)?
@@ -408,6 +410,13 @@ final class MeterStore: ObservableObject {
         themeMode = mode
         UserDefaults.standard.set(mode.rawValue, forKey: "AIContextMeter.themeMode")
         onThemeModeChanged?(mode)
+    }
+
+    func setHUDStyle(_ style: HUDStyle) {
+        hudStyle = style
+        UserDefaults.standard.set(style.rawValue, forKey: "AIContextMeter.hudStyle")
+        onHUDStyleChanged?(style)
+        onResizeNeeded?()
     }
 
     func syncSystemAppearance() {

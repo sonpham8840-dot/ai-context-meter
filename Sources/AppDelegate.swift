@@ -55,6 +55,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         store.onThemeModeChanged = { [weak self] mode in
             self?.applyPanelAppearance(mode)
         }
+        store.onHUDStyleChanged = { [weak self] _ in
+            guard let self = self else { return }
+            self.applyPanelAppearance(self.store.themeMode)
+            self.fitPanelToContent(preserveTopRight: true)
+        }
         store.onHideRequested = { [weak self] in
             self?.userHidPanel = true
             self?.panel.orderOut(nil)
@@ -79,6 +84,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     private func applyPanelAppearance(_ mode: ThemeMode) {
+        if store.hudStyle == .studioHUD {
+            panel.appearance = NSAppearance(named: .darkAqua)
+            panel.invalidateShadow()
+            return
+        }
         switch mode {
         case .auto: panel.appearance = nil
         case .light: panel.appearance = NSAppearance(named: .aqua)
@@ -556,6 +566,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             themeParent.submenu = themeMenu
             menu.addItem(themeParent)
 
+            let styleMenu = NSMenu()
+            let styleItems: [(HUDStyle, Selector)] = [
+                (.classic, #selector(selectStyleClassic)),
+                (.liquidGlass, #selector(selectStyleLiquidGlass)),
+                (.controlCenter, #selector(selectStyleControlCenter)),
+                (.studioHUD, #selector(selectStyleStudioHUD)),
+            ]
+            for (style, sel) in styleItems {
+                let item = NSMenuItem(title: style.menuTitle, action: sel, keyEquivalent: "")
+                item.state = store.hudStyle == style ? .on : .off
+                styleMenu.addItem(item)
+            }
+            let styleParent = NSMenuItem(title: "Kiểu giao diện", action: nil, keyEquivalent: "")
+            styleParent.submenu = styleMenu
+            menu.addItem(styleParent)
+
             let barMenu = NSMenu()
             let fullBarItem = NSMenuItem(title: "Đầy đủ (% · USD · VND)", action: #selector(selectMenuBarFull), keyEquivalent: "")
             fullBarItem.state = menuBarStyle == .full ? .on : .off
@@ -629,6 +655,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func selectThemeAuto() { store.setThemeMode(.auto) }
     @objc private func selectThemeLight() { store.setThemeMode(.light) }
     @objc private func selectThemeDark() { store.setThemeMode(.dark) }
+    @objc private func selectStyleClassic() { store.setHUDStyle(.classic) }
+    @objc private func selectStyleLiquidGlass() { store.setHUDStyle(.liquidGlass) }
+    @objc private func selectStyleControlCenter() { store.setHUDStyle(.controlCenter) }
+    @objc private func selectStyleStudioHUD() { store.setHUDStyle(.studioHUD) }
 
     @objc private func selectMenuBarFull() {
         menuBarStyle = .full
