@@ -37,11 +37,14 @@ final class DataReader {
     private lazy var agyCliBrainRoot = home.appendingPathComponent(".gemini/antigravity-cli/brain")
     private lazy var claudeProjectsRoot = home.appendingPathComponent(".claude/projects")
     private lazy var claudeCliSessionsRoot = home.appendingPathComponent(".claude/sessions")
+    private lazy var claudeSettingsFile = home.appendingPathComponent(".claude/settings.json")
     private lazy var desktopSessionsRoot = home.appendingPathComponent("Library/Application Support/Claude/claude-code-sessions")
     private lazy var codexSessionsRoot = home.appendingPathComponent(".codex/sessions")
     private lazy var codexSessionIndexFile = home.appendingPathComponent(".codex/session_index.jsonl")
     private lazy var codexStateDbFile = home.appendingPathComponent(".codex/state_5.sqlite")
     private lazy var codexStateWalFile = home.appendingPathComponent(".codex/state_5.sqlite-wal")
+    private lazy var codexGlobalStateFile = home.appendingPathComponent(".codex/.codex-global-state.sqlite")
+    private lazy var codexGlobalStateWalFile = home.appendingPathComponent(".codex/.codex-global-state.sqlite-wal")
 
     private struct CachedAnnotation {
         let mtimeNs: Int64
@@ -58,6 +61,8 @@ final class DataReader {
     private var processTreeCache: (fetchedAt: Date, rootPid: Int, descendants: [(pid: Int, cmd: String)])?
     private var codexThreadsCacheKey: (Int64, Int64, Int64, Int64) = (0, 0, 0, 0)
     private var codexThreadsCache: [CodexThreadMeta] = []
+    private var claudeSettingsWindowsCache: (stat: (Int64, Int64)?, map: [String: Int]) = (nil, [:])
+    private var codexRouteCache: (stat: (Int64, Int64, Int64, Int64)?, threadId: String?) = (nil, nil)
     private var pricingFileStatKey: (TimeInterval, Int64) = (-2, -1)
     private var remotePricingStatKey: (TimeInterval, Int64) = (-2, -1)
 
@@ -332,6 +337,7 @@ final class DataReader {
             latestModel: latestModel,
             steps: steps,
             contextWindowOverride: nil,
+            windowSource: "mặc định model",
             lastContextOverride: nil,
             codexQuota: []
         )
@@ -436,14 +442,116 @@ final class DataReader {
         return byCliId
     }
 
-    private func parseClaudeJsonlCached(at url: URL, windowOverride: Int?) -> CachedTranscript? {
+    /// Per-model `autoCompactWindow` / `contextWindow` from ~/.claude/settings.json.
+    private func loadClaudeSettingsWindows() -> [String: Int] {
+        let st = fileStat(claudeSettingsFile.path)
+        cacheLock.lock()
+        let cachedStat = claudeSettingsWindowsCache.stat
+        let cachedMap = claudeSettingsWindowsCache.map
+        cacheLock.unlock()
+
+        if let s0 = cachedStat, let s1 = st, s0.0 == s1.0 && s0.1 == s1.1 {
+            return cachedMap
+        }
+        if cachedStat == nil && st == nil && cachedMap.isEmpty {
+            return cachedMap
+        }
+
+        var map: [String: Int] = [:]
+        if let data = try? Data(contentsOf: claudeSettingsFile),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let modelSettings = obj["modelSettings"] as? [String: Any] {
+            for (model, rawCfg) in modelSettings {
+                guard let cfg = rawCfg as? [String: Any] else { continue }
+                let ac = (cfg["autoCompactWindow"] as? NSNumber)?.intValue ?? 0
+                let cw = (cfg["contextWindow"] as? NSNumber)?.intValue ?? 0
+                let w = max(ac, cw)
+                if w > 0 {
+                    map[model.lowercased()] = w
+                }
+            }
+        }
+
+        cacheLock.lock()
+        claudeSettingsWindowsCache = (st, map)
+        cacheLock.unlock()
+        return map
+    }
+
+    /// Auto-detect context window of a Claude session:
+    /// settings.json -> "[1m]" model suffix -> model default -> live current-context overflow bump.
+    private func detectClaudeWindow(for transcript: CachedTranscript) -> (window: Int, source: String) {
+        let model = transcript.latestModel.lowercased()
+        let base = model.hasSuffix("[1m]")
+            ? String(model.dropLast(4)).trimmingCharacters(in: .whitespaces)
+            : model.trimmingCharacters(in: .whitespaces)
+
+        let settingsMap = loadClaudeSettingsWindows()
+        let fromSettings: Int? = settingsMap[base] ?? settingsMap
+            .filter { base.hasPrefix($0.key) }
+            .max(by: { $0.key.count < $1.key.count })?.value
+
+        var win: Int
+        var src: String
+        if let w = fromSettings {
+            win = w
+            src = "settings.json"
+        } else if model.hasSuffix("[1m]") || model.contains("-1m") {
+            win = 1_000_000
+            src = "model [1m]"
+        } else {
+            win = PricingCatalog.resolve(
+                rawModel: model,
+                mode: "auto",
+                custom: MeterSettings.CustomRates(),
+                fallbackId: "claude-opus-5.5"
+            ).contextWindow
+            src = "mặc định model"
+        }
+
+        // Only the context currently in use can raise the detected window (never stale peaks).
+        let observed = (transcript.lastContextOverride ?? transcript.steps.last)?.totalContext ?? 0
+        if observed > win {
+            win = [200_000, 400_000, 1_000_000, 2_000_000].first(where: { $0 >= observed }) ?? observed
+            src = "theo context thực tế"
+        }
+        return (win, src)
+    }
+
+    private func stampClaudeWindow(on transcript: CachedTranscript, cacheKey: String) -> CachedTranscript {
+        let detected = detectClaudeWindow(for: transcript)
+        if transcript.contextWindowOverride == detected.window && transcript.windowSource == detected.source {
+            return transcript
+        }
+        let stamped = CachedTranscript(
+            mtimeNs: transcript.mtimeNs,
+            fileSize: transcript.fileSize,
+            firstUserTitle: transcript.firstUserTitle,
+            latestModel: transcript.latestModel,
+            steps: transcript.steps,
+            contextWindowOverride: detected.window,
+            windowSource: detected.source,
+            lastContextOverride: transcript.lastContextOverride,
+            codexQuota: transcript.codexQuota
+        )
+        cacheLock.lock()
+        if let existing = transcriptCache[cacheKey],
+           existing.mtimeNs == stamped.mtimeNs,
+           existing.fileSize == stamped.fileSize {
+            transcriptCache[cacheKey] = stamped
+        }
+        cacheLock.unlock()
+        return stamped
+    }
+
+    private func parseClaudeJsonlCached(at url: URL) -> CachedTranscript? {
         guard let stat = fileStat(url.path), stat.size > 0 else { return nil }
 
-        let cacheKey = "\(url.path)|cw:\(windowOverride ?? 0)"
+        let cacheKey = url.path
         cacheLock.lock()
         if let cached = transcriptCache[cacheKey], cached.mtimeNs == stat.mtimeNs, cached.fileSize == stat.size {
             cacheLock.unlock()
-            return cached
+            return stampClaudeWindow(on: cached, cacheKey: cacheKey)
         }
         cacheLock.unlock()
 
@@ -544,21 +652,22 @@ final class DataReader {
         }
 
         let steps = orderedIds.compactMap { stepById[$0] }
-        let result = CachedTranscript(
+        let rawResult = CachedTranscript(
             mtimeNs: stat.mtimeNs,
             fileSize: stat.size,
             firstUserTitle: title,
             latestModel: latestModel,
             steps: steps,
-            contextWindowOverride: windowOverride,
+            contextWindowOverride: nil,
+            windowSource: "mặc định model",
             lastContextOverride: nil,
             codexQuota: []
         )
 
         cacheLock.lock()
-        transcriptCache[cacheKey] = result
+        transcriptCache[cacheKey] = rawResult
         cacheLock.unlock()
-        return result
+        return stampClaudeWindow(on: rawResult, cacheKey: cacheKey)
     }
 
     // MARK: - Codex Desktop & CLI Parser
@@ -872,6 +981,7 @@ final class DataReader {
             latestModel: latestModel,
             steps: steps,
             contextWindowOverride: contextWindow,
+            windowSource: contextWindow != nil ? "log phiên" : "mặc định model",
             lastContextOverride: lastContextStep,
             codexQuota: latestQuota
         )
@@ -909,15 +1019,36 @@ final class DataReader {
         return computed
     }
 
+    /// End of the active fixed 5-hour usage block (built from the last 48h of message timestamps).
+    private static func fixedBlockEnd(stamps: [Date], now: Date) -> Date? {
+        guard !stamps.isEmpty else { return nil }
+        let sorted = stamps.sorted()
+        var blockEnd: Date? = nil
+        for t in sorted {
+            if let cur = blockEnd {
+                if t >= cur {
+                    blockEnd = t.addingTimeInterval(5 * 3600)
+                }
+            } else {
+                blockEnd = t.addingTimeInterval(5 * 3600)
+            }
+        }
+        if let end = blockEnd, end > now {
+            return end
+        }
+        return nil
+    }
+
     private func computeUsageSummary(from transcripts: [CachedTranscript], settings: MeterSettings, fallbackModelId: String) -> LocalUsageSummary {
         let now = Date()
         let cutoff5h = now.addingTimeInterval(-5 * 3600)
+        let cutoff48h = now.addingTimeInterval(-48 * 3600)
         let startOfToday = Calendar.current.startOfDay(for: now)
         let cutoff7d = now.addingTimeInterval(-7 * 86400)
         let cutoff30d = now.addingTimeInterval(-30 * 86400)
 
         var c5 = (0, 0, 0.0)
-        var earliest5h: Date? = nil
+        var stamps48h: [Date] = []
         var cToday = (0, 0, 0.0)
         var c7 = (0, 0, 0.0)
         var c30 = (0, 0, 0.0)
@@ -940,14 +1071,8 @@ final class DataReader {
                         modelMap7d[p.id] = (p.label, prev.tokens + tok, prev.usd + usd)
                     }
                     if dt >= startOfToday { cToday = (cToday.0 + 1, cToday.1 + tok, cToday.2 + usd) }
-                    if dt >= cutoff5h {
-                        c5 = (c5.0 + 1, c5.1 + tok, c5.2 + usd)
-                        if let cur = earliest5h {
-                            if dt < cur { earliest5h = dt }
-                        } else {
-                            earliest5h = dt
-                        }
-                    }
+                    if dt >= cutoff5h { c5 = (c5.0 + 1, c5.1 + tok, c5.2 + usd) }
+                    if dt >= cutoff48h { stamps48h.append(dt) }
                 }
             }
         }
@@ -964,7 +1089,7 @@ final class DataReader {
             allTime: UsageBucketStats(calls: cAll.0, tokens: cAll.1, usd: cAll.2),
             sessionCount: transcripts.count,
             byModel7d: byModel7d,
-            window5hResetAt: earliest5h?.addingTimeInterval(5 * 3600)
+            window5hResetAt: Self.fixedBlockEnd(stamps: stamps48h, now: now)
         )
     }
 
@@ -1115,6 +1240,7 @@ final class DataReader {
             usdToVnd: settings.usdToVnd,
             currentContextTokens: currentCtx,
             contextWindow: effectiveContextWindow,
+            windowSource: cached.contextWindowOverride != nil ? cached.windowSource : "mặc định model",
             contextPercent: pct,
             lastInputTokens: lastStep?.inputTokens ?? 0,
             lastCacheWriteTokens: lastStep?.cacheWriteTotal ?? 0,
@@ -1154,6 +1280,7 @@ final class DataReader {
         }
 
         for r in annotationRoots { addIfDir(r) }
+        addIfDir(home.appendingPathComponent(".claude"))
         try? fm.createDirectory(at: appSupportRoot, withIntermediateDirectories: true)
         addIfDir(appSupportRoot)
         addIfDir(home.appendingPathComponent(".codex"))
@@ -1271,13 +1398,12 @@ final class DataReader {
 
         let topForPicker = Array(jsonlFiles.prefix(15))
         let topForUsage = Array(jsonlFiles.prefix(40))
-        let winOverride: Int? = settings.claudeContextWindow > 0 ? settings.claudeContextWindow : nil
 
         var summaries: [ConversationSummary] = []
         var parsedMap: [String: (title: String, cached: CachedTranscript)] = [:]
 
         for item in topForPicker {
-            if let cached = parseClaudeJsonlCached(at: item.url, windowOverride: winOverride), !cached.steps.isEmpty {
+            if let cached = parseClaudeJsonlCached(at: item.url), !cached.steps.isEmpty {
                 let metaTitle = desktopMeta[item.id]?.title ?? ""
                 let displayTitle = !metaTitle.isEmpty ? metaTitle : (!cached.firstUserTitle.isEmpty ? cached.firstUserTitle : "Phiên \(item.id.prefix(8))")
                 parsedMap[item.id] = (displayTitle, cached)
@@ -1294,7 +1420,7 @@ final class DataReader {
             }
         }
 
-        let usageTranscripts = topForUsage.compactMap { parsedMap[$0.id]?.cached ?? parseClaudeJsonlCached(at: $0.url, windowOverride: winOverride) }
+        let usageTranscripts = topForUsage.compactMap { parsedMap[$0.id]?.cached ?? parseClaudeJsonlCached(at: $0.url) }
         let usageSummary = computeUsageSummaryCached(cacheId: "claude", transcripts: usageTranscripts, settings: settings, fallbackModelId: "claude-opus-5.5")
 
         var targetId = pinnedConversationId
@@ -1317,6 +1443,70 @@ final class DataReader {
             settings: settings,
             fallbackModelId: "claude-opus-5.5"
         )
+    }
+
+    /// Extract thread id from a Codex desktop route like "/local/<id>".
+    private static func routeThreadId(from route: String) -> String? {
+        guard route.hasPrefix("/local/") else { return nil }
+        let rest = route.dropFirst("/local/".count)
+        let id = rest.prefix(while: { $0 != "/" && $0 != "?" && $0 != "#" })
+        return id.isEmpty ? nil : String(id)
+    }
+
+    /// Reads the thread currently open on screen in Codex Desktop (`desktop-last-route-v1`).
+    private func loadCodexActiveRouteThreadId() -> String? {
+        guard let dbStat = fileStat(codexGlobalStateFile.path) else { return nil }
+        let walStat = fileStat(codexGlobalStateWalFile.path)
+        let key: (Int64, Int64, Int64, Int64) = (dbStat.mtimeNs, dbStat.size, walStat?.mtimeNs ?? 0, walStat?.size ?? 0)
+
+        cacheLock.lock()
+        if let cachedKey = codexRouteCache.stat, cachedKey == key {
+            let cachedId = codexRouteCache.threadId
+            cacheLock.unlock()
+            return cachedId
+        }
+        cacheLock.unlock()
+
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(codexGlobalStateFile.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK, let db = db else {
+            return nil
+        }
+        defer { sqlite3_close(db) }
+
+        let sql = "SELECT key, value FROM settings WHERE key IN ('desktop-last-route-v1', 'client-thread-bindings-v1')"
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt = stmt else {
+            return nil
+        }
+        defer { sqlite3_finalize(stmt) }
+
+        var rawValues: [String: [String: Any]] = [:]
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let kPtr = sqlite3_column_text(stmt, 0),
+                  let vPtr = sqlite3_column_text(stmt, 1) else { continue }
+            let k = String(cString: kPtr)
+            let vStr = String(cString: vPtr)
+            if let data = vStr.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                rawValues[k] = obj
+            }
+        }
+
+        var resolved: String? = nil
+        if let routeStr = rawValues["desktop-last-route-v1"]?["route"] as? String,
+           let rawId = Self.routeThreadId(from: routeStr) {
+            if let bindings = rawValues["client-thread-bindings-v1"],
+               let mapped = bindings[rawId] as? String, !mapped.isEmpty {
+                resolved = mapped
+            } else {
+                resolved = rawId
+            }
+        }
+
+        cacheLock.lock()
+        codexRouteCache = (key, resolved)
+        cacheLock.unlock()
+        return resolved
     }
 
     func buildCodexDesktopSnapshot(pinnedConversationId: String?, previewModelId: String?, settings: MeterSettings) -> ContextSnapshot? {
@@ -1351,13 +1541,16 @@ final class DataReader {
             codexFiles.sort { $0.sortKey > $1.sortKey }
         }
 
-        let topForUsage = Array(codexFiles.prefix(40))
+        let routeId = loadCodexActiveRouteThreadId()
+        let selectedCodex = codexFiles.enumerated().compactMap { idx, item in
+            (idx < 40 || item.id == routeId) ? item : nil
+        }
         var summaries: [ConversationSummary] = []
         var parsedMap: [String: (title: String, cached: CachedTranscript)] = [:]
         var usageTranscripts: [CachedTranscript] = []
         var latestFallbackQuota: [QuotaBucket] = []
 
-        for item in topForUsage {
+        for item in selectedCodex {
             guard let cached = parseCodexJsonlCached(at: item.url) else { continue }
             if !cached.codexQuota.isEmpty && latestFallbackQuota.isEmpty {
                 latestFallbackQuota = cached.codexQuota
@@ -1365,23 +1558,25 @@ final class DataReader {
             guard !cached.steps.isEmpty else { continue }
             usageTranscripts.append(cached)
 
-            if summaries.count < 15 {
+            if summaries.count < 15 || item.id == routeId {
                 let sqlTitle = !item.titleHint.isEmpty ? item.titleHint : (sqliteTitlesById[item.id] ?? "")
                 let indexedTitle = sessionIndex[item.id]?.title ?? ""
                 let displayTitle = !sqlTitle.isEmpty
                     ? sqlTitle
                     : (!indexedTitle.isEmpty ? indexedTitle : (!cached.firstUserTitle.isEmpty ? cached.firstUserTitle : "Codex \(item.id.prefix(8))"))
                 parsedMap[item.id] = (displayTitle, cached)
-                let lastCtx = (cached.lastContextOverride ?? cached.steps.last)?.totalContext ?? 0
-                summaries.append(ConversationSummary(
-                    id: item.id,
-                    sourceLabel: "Codex",
-                    title: displayTitle,
-                    transcriptPath: item.url.path,
-                    latestModel: cached.latestModel,
-                    currentContextTokens: lastCtx,
-                    calls: cached.steps.count
-                ))
+                if summaries.count < 15 {
+                    let lastCtx = (cached.lastContextOverride ?? cached.steps.last)?.totalContext ?? 0
+                    summaries.append(ConversationSummary(
+                        id: item.id,
+                        sourceLabel: "Codex",
+                        title: displayTitle,
+                        transcriptPath: item.url.path,
+                        latestModel: cached.latestModel,
+                        currentContextTokens: lastCtx,
+                        calls: cached.steps.count
+                    ))
+                }
             }
         }
 
@@ -1389,6 +1584,7 @@ final class DataReader {
 
         var targetId = pinnedConversationId
         if let tid = targetId, parsedMap[tid] == nil { targetId = nil }
+        if targetId == nil, let rid = routeId, parsedMap[rid] != nil { targetId = rid }
         if targetId == nil { targetId = summaries.first?.id }
         guard let sid = targetId, let entry = parsedMap[sid] else { return nil }
 
@@ -1485,7 +1681,6 @@ final class DataReader {
         let desktopMeta = loadDesktopSessionMetadata()
         let codexIndex = loadCodexSessionIndex()
         let sqliteCodexTitles = Dictionary(uniqueKeysWithValues: loadCodexThreadsFromSqlite().map { ($0.id, $0.title) })
-        let winOverride: Int? = settings.claudeContextWindow > 0 ? settings.claudeContextWindow : nil
         var summaries: [ConversationSummary] = []
         var parsedMap: [String: (sourceLabel: String, title: String, fallbackId: String, cached: CachedTranscript)] = [:]
         var usageTranscripts: [CachedTranscript] = []
@@ -1499,7 +1694,7 @@ final class DataReader {
                 parsed = parseAntigravityTranscriptCached(at: item.url)
                 fallbackId = "gemini-3.1-pro"
             case .claudeCode:
-                parsed = parseClaudeJsonlCached(at: item.url, windowOverride: winOverride)
+                parsed = parseClaudeJsonlCached(at: item.url)
                 fallbackId = "claude-opus-5.5"
             case .codex:
                 parsed = parseCodexJsonlCached(at: item.url)

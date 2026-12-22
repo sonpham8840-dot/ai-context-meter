@@ -185,8 +185,31 @@ struct CachedTranscript {
     let latestModel: String
     let steps: [TranscriptStep]
     let contextWindowOverride: Int?
+    let windowSource: String
     let lastContextOverride: TranscriptStep?
     let codexQuota: [QuotaBucket]
+
+    init(
+        mtimeNs: Int64,
+        fileSize: Int64,
+        firstUserTitle: String,
+        latestModel: String,
+        steps: [TranscriptStep],
+        contextWindowOverride: Int?,
+        windowSource: String = "mặc định model",
+        lastContextOverride: TranscriptStep?,
+        codexQuota: [QuotaBucket]
+    ) {
+        self.mtimeNs = mtimeNs
+        self.fileSize = fileSize
+        self.firstUserTitle = firstUserTitle
+        self.latestModel = latestModel
+        self.steps = steps
+        self.contextWindowOverride = contextWindowOverride
+        self.windowSource = windowSource
+        self.lastContextOverride = lastContextOverride
+        self.codexQuota = codexQuota
+    }
 }
 
 struct CachedDesktopSessionMeta {
@@ -265,6 +288,7 @@ struct ContextSnapshot: Equatable {
     let usdToVnd: Double
     let currentContextTokens: Int
     let contextWindow: Int
+    let windowSource: String
     let contextPercent: Double
     let lastInputTokens: Int
     let lastCacheWriteTokens: Int

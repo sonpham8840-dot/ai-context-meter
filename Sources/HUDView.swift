@@ -764,32 +764,27 @@ struct HUDView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
                         }
 
-                        if isClaudeActive {
-                            HStack(spacing: 6) {
-                                Text("Giới hạn")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                HStack(spacing: 2) {
-                                    ForEach([(200_000, "200K"), (400_000, "400K"), (1_000_000, "1M")], id: \.0) { opt in
-                                        Button(action: { store.setClaudeContextWindow(opt.0) }) {
-                                            Text(opt.1)
-                                                .font(.system(size: 10, weight: store.settings.claudeContextWindow == opt.0 ? .semibold : .regular))
-                                                .foregroundStyle(store.settings.claudeContextWindow == opt.0 ? Color.primary : Color.secondary)
-                                                .padding(.horizontal, 7)
-                                                .padding(.vertical, 3)
-                                                .background(store.settings.claudeContextWindow == opt.0 ? activeTabBg : Color.clear)
-                                                .clipShape(RoundedRectangle(cornerRadius: 4.5, style: .continuous))
-                                                .contentShape(Rectangle())
-                                        }
-                                        .buttonStyle(.plain)
-                                    }
-                                }
-                                .padding(2)
-                                .background(surfaceBg)
-                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        HStack(spacing: 6) {
+                            Text("Giới hạn")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            HStack(spacing: 5) {
+                                Text("tự nhận · \(s.windowSource)")
+                                    .font(.system(size: 9.5))
+                                    .foregroundStyle(.tertiary)
+                                    .lineLimit(1)
+                                Text(Fmt.tokens(s.contextWindow))
+                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(.primary)
                             }
                         }
+                        .hudTooltip(
+                            title: "Giới hạn context tự nhận",
+                            detail: "Claude: autoCompactWindow trong ~/.claude/settings.json, hậu tố [1m] của model, hoặc mặc định model; tự nâng mức nếu context hiện tại đã vượt. Codex: lấy từ log phiên.",
+                            alignTop: true,
+                            activeTip: $store.activeTip
+                        )
 
                         HStack(spacing: 5) {
                             Text("Tỷ giá")
