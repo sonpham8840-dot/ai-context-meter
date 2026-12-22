@@ -631,8 +631,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
             let styleMenu = NSMenu()
             let styleItems: [(HUDStyle, Selector)] = [
-                (.classic, #selector(selectStyleClassic)),
                 (.liquidGlass, #selector(selectStyleLiquidGlass)),
+                (.classic, #selector(selectStyleClassic)),
                 (.controlCenter, #selector(selectStyleControlCenter)),
                 (.studioHUD, #selector(selectStyleStudioHUD)),
             ]

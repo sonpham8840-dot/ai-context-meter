@@ -276,8 +276,8 @@ enum ThemeMode: String, CaseIterable {
 }
 
 enum HUDStyle: String, CaseIterable {
-    case classic = "classic"
     case liquidGlass = "liquidGlass"
+    case classic = "classic"
     case controlCenter = "controlCenter"
     case studioHUD = "studioHUD"
 

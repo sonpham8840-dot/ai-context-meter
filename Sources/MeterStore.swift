@@ -56,7 +56,7 @@ final class MeterStore: ObservableObject {
     @Published var activeTab: HUDTab = .context
     @Published var frontmostMode: FrontmostMode = .antigravity
     @Published var themeMode: ThemeMode = ThemeMode(rawValue: UserDefaults.standard.string(forKey: "AIContextMeter.themeMode") ?? "auto") ?? .auto
-    @Published var hudStyle: HUDStyle = HUDStyle(rawValue: UserDefaults.standard.string(forKey: "AIContextMeter.hudStyle") ?? "classic") ?? .classic
+    @Published var hudStyle: HUDStyle = HUDStyle(rawValue: UserDefaults.standard.string(forKey: "AIContextMeter.hudStyle") ?? HUDStyle.liquidGlass.rawValue) ?? .liquidGlass
     @Published var systemIsDark: Bool = UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
     @Published var quotaStatus: QuotaStatus = .idle
     @Published var copiedAgyCmd: Bool = false
