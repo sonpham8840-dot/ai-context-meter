@@ -1,8 +1,26 @@
 # AI Context Meter (macOS & Windows)
 
+[![Build](https://github.com/sonpham8840-dot/ai-context-meter/actions/workflows/build.yml/badge.svg)](https://github.com/sonpham8840-dot/ai-context-meter/actions/workflows/build.yml)
+[![Latest Release](https://img.shields.io/github/v/release/sonpham8840-dot/ai-context-meter)](https://github.com/sonpham8840-dot/ai-context-meter/releases/latest)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 > **Windows:** a Rust build (6 MB single exe, ~28 MB RAM) lives in [`windows/`](windows/README.md): `powershell -ExecutionPolicy Bypass -File windows\scripts\install.ps1`.
 
 A lightweight native SwiftUI/AppKit macOS Menu Bar & floating HUD that tracks **real-time Context Window usage** and **API cost (USD & VND)** across your local AI coding tools from a single unified app.
+
+<p align="center">
+  <img src="docs/hud-preview.png" alt="AI Context Meter HUD Preview" width="320" />
+</p>
+
+## Download (Prebuilt Releases)
+
+Download the latest unsigned builds directly from **[GitHub Releases](https://github.com/sonpham8840-dot/ai-context-meter/releases/latest)**:
+
+- **macOS (`AIContextMeter-macOS.zip`)**: Unzip, move `AIContextMeter.app` to `~/Applications` or `/Applications`, and if macOS Gatekeeper warns about an unsigned app, run:
+  ```bash
+  xattr -dr com.apple.quarantine /Applications/AIContextMeter.app
+  ```
+- **Windows (`AIContextMeter-Windows.exe`)**: Standalone single executable (~6 MB), run directly.
 
 ## Features
 
