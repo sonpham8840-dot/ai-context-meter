@@ -43,12 +43,13 @@ private struct HUDPanelBackdropModifier: ViewModifier {
         case .liquidGlass:
             #if compiler(>=6.2)
             if #available(macOS 26.0, *) {
+                // AppKit's NSGlassEffectView provides the backing Liquid Glass layer inside the NSPanel.
                 if isCollapsed {
                     content
-                        .glassEffect(.regular, in: Capsule())
+                        .clipShape(Capsule())
                 } else {
                     content
-                        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+                        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
                 }
             } else {
                 content
@@ -172,7 +173,7 @@ struct HUDView: View {
         case .classic:
             return isDark ? Color(red: 0.115, green: 0.122, blue: 0.140) : Color(red: 0.942, green: 0.946, blue: 0.958)
         case .liquidGlass:
-            return isDark ? Color.white.opacity(0.085) : Color.white.opacity(0.46)
+            return isDark ? Color.white.opacity(0.08) : Color.white.opacity(0.36)
         case .controlCenter:
             return isDark ? Color.white.opacity(0.095) : Color.white.opacity(0.62)
         case .studioHUD:
@@ -185,7 +186,7 @@ struct HUDView: View {
         case .classic:
             return isDark ? Color(red: 0.095, green: 0.100, blue: 0.116) : Color(red: 0.956, green: 0.960, blue: 0.970)
         case .liquidGlass:
-            return isDark ? Color.white.opacity(0.04) : Color.white.opacity(0.22)
+            return isDark ? Color.white.opacity(0.035) : Color.white.opacity(0.16)
         case .controlCenter:
             return isDark ? Color.black.opacity(0.14) : Color.black.opacity(0.035)
         case .studioHUD:

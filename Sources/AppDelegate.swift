@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var statusItem: NSStatusItem!
     private var panel: FloatingHUDPanel!
     private var containerView: NSView!
+    private var glassView: NSView? = nil
     private var hostingView: SizingHostingView<HUDView>!
     private var pendingFitWork: DispatchWorkItem?
     private let store = MeterStore()
@@ -57,6 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
         store.onHUDStyleChanged = { [weak self] _ in
             guard let self = self else { return }
+            self.syncPanelGlassBackdrop()
             self.applyPanelAppearance(self.store.themeMode)
             self.fitPanelToContent(preserveTopRight: true)
         }
@@ -426,9 +428,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isMovableByWindowBackground = false
         panel.contentView = containerView
+        syncPanelGlassBackdrop()
 
         fitPanelToContent(preserveTopRight: false)
         restoreOrPositionTopRight()
+    }
+
+    private func syncPanelGlassBackdrop() {
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *) {
+            if store.hudStyle == .liquidGlass {
+                let glass: NSGlassEffectView
+                if let existing = glassView as? NSGlassEffectView {
+                    glass = existing
+                } else {
+                    let created = NSGlassEffectView(frame: containerView.bounds)
+                    created.autoresizingMask = [.width, .height]
+                    created.style = .regular
+                    created.tintColor = nil
+                    glassView = created
+                    glass = created
+                }
+
+                if glass.superview !== containerView {
+                    hostingView.removeFromSuperview()
+                    glass.frame = containerView.bounds
+                    glass.contentView = hostingView
+                    containerView.addSubview(glass)
+                } else if glass.contentView !== hostingView {
+                    hostingView.removeFromSuperview()
+                    glass.contentView = hostingView
+                }
+
+                glass.cornerRadius = store.isCollapsed ? max(14, panel.frame.height / 2.0) : 22.0
+                panel.invalidateShadow()
+            } else if let existing = glassView as? NSGlassEffectView {
+                if existing.contentView === hostingView {
+                    existing.contentView = nil
+                }
+                existing.removeFromSuperview()
+                hostingView.removeFromSuperview()
+                hostingView.translatesAutoresizingMaskIntoConstraints = true
+                hostingView.frame = containerView.bounds
+                hostingView.autoresizingMask = [.width, .height]
+                containerView.addSubview(hostingView)
+                panel.invalidateShadow()
+            }
+        }
+        #endif
     }
 
     private func scheduleFit(preserveTopRight: Bool) {
@@ -490,6 +537,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let fitting = hostingView.fittingSize
         guard fitting.width > 1.0 && fitting.height > 1.0 else { return }
         let newSize = NSSize(width: max(160, ceil(fitting.width)), height: max(30, ceil(fitting.height)))
+        let targetCornerRadius: CGFloat = store.isCollapsed ? max(14, newSize.height / 2.0) : 22.0
+
+        #if compiler(>=6.2)
+        if #available(macOS 26.0, *),
+           let glass = glassView as? NSGlassEffectView,
+           glass.superview === containerView,
+           abs(glass.cornerRadius - targetCornerRadius) > 0.25 {
+            glass.cornerRadius = targetCornerRadius
+            panel.invalidateShadow()
+        }
+        #endif
 
         let anchor = preserveTopRight ? (anchorTopRight ?? NSPoint(x: oldFrame.maxX, y: oldFrame.maxY)) : nil
         var newX = anchor.map { $0.x - newSize.width } ?? oldFrame.origin.x
@@ -511,7 +569,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         isAdjustingFrame = true
         defer { isAdjustingFrame = false }
         panel.setFrame(targetFrame, display: true)
-        hostingView.frame = containerView.bounds
+        if let gv = glassView, gv.superview === containerView {
+            gv.frame = containerView.bounds
+            containerView.layoutSubtreeIfNeeded()
+        } else {
+            hostingView.frame = containerView.bounds
+        }
         panel.invalidateShadow()
     }
 
