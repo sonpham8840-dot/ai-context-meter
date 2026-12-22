@@ -33,6 +33,10 @@ cat > "$PLIST_PATH" <<EOF
 </plist>
 EOF
 
+launchctl bootout "gui/$UID_NUM/local.antigravity.context-meter" >/dev/null 2>&1 || true
+launchctl bootout "gui/$UID_NUM/local.claude.context-meter" >/dev/null 2>&1 || true
+rm -f "$PLIST_DIR/local.antigravity.context-meter.plist" "$PLIST_DIR/local.claude.context-meter.plist"
+
 launchctl bootout "gui/$UID_NUM/local.ai.context-meter" >/dev/null 2>&1 || true
 sleep 0.4
 if ! launchctl bootstrap "gui/$UID_NUM" "$PLIST_PATH" 2>/dev/null; then
