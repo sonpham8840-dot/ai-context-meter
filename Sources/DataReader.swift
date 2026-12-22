@@ -1,3 +1,4 @@
+import CoreGraphics
 import Darwin
 import Foundation
 import SQLite3
@@ -8,6 +9,24 @@ struct CodexThreadMeta {
     let rolloutPath: String
     let cwd: String
     let updatedAt: Int64
+    let originator: String
+
+    var fromDesktop: Bool {
+        originator.lowercased().contains("desktop")
+    }
+}
+
+private protocol IncrementalTranscriptParser: AnyObject {
+    func feed(line: Data)
+    func buildSnapshot(mtimeNs: Int64, fileSize: Int64) -> CachedTranscript
+}
+
+private struct IncrementalCacheEntry {
+    let parser: IncrementalTranscriptParser
+    let offset: UInt64
+    let mtimeNs: Int64
+    let fileSize: Int64
+    var result: CachedTranscript
 }
 
 // MARK: - Cached Background Reader (Antigravity, Claude Desktop, Claude Code, Codex CLI)
@@ -54,7 +73,7 @@ final class DataReader {
     }
 
     private let cacheLock = NSLock()
-    private var transcriptCache: [String: CachedTranscript] = [:]
+    private var incrementalCache: [String: IncrementalCacheEntry] = [:]
     private var desktopMetaCache: [String: CachedDesktopSessionMeta] = [:]
     private var annotationCache: [String: CachedAnnotation] = [:]
     private var usageSummaryCache: [String: (key: String, summary: LocalUsageSummary)] = [:]
@@ -187,7 +206,7 @@ final class DataReader {
         return (mtimeNs, Int64(st.st_size))
     }
 
-    private func extractTitle(from raw: String) -> String {
+    static func extractTitle(from raw: String) -> String {
         var text = raw
         if let r1 = text.range(of: "<USER_REQUEST>"), let r2 = text.range(of: "</USER_REQUEST>"), r1.upperBound < r2.lowerBound {
             text = String(text[r1.upperBound..<r2.lowerBound])
@@ -195,6 +214,140 @@ final class DataReader {
         let cleaned = text.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
         if cleaned.count > 44 { return String(cleaned.prefix(42)) + "…" }
         return cleaned
+    }
+
+    /// Normalize window titles like "<session> — Claude" or "✳ <session>" for exact matching.
+    static func normalizeTitle(_ raw: String) -> String {
+        var t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        for suffix in [" — Claude", " – Claude", " - Claude", " — Codex", " - Codex", " — ChatGPT", " - ChatGPT"] {
+            if t.hasSuffix(suffix) {
+                t = String(t.dropLast(suffix.count))
+                break
+            }
+        }
+        while let first = t.unicodeScalars.first {
+            let isAllowed = CharacterSet.alphanumerics.contains(first)
+                || first == "[" || first == "(" || first == "\"" || first == "'"
+            if isAllowed { break }
+            t.unicodeScalars.removeFirst()
+        }
+        return t
+            .components(separatedBy: .whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+            .lowercased()
+    }
+
+    /// Returns the frontmost on-screen layer-0 window title for `pid` (no Accessibility permission needed).
+    static func frontmostWindowTitle(for pid: pid_t) -> String {
+        guard pid > 0,
+              let infoList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            return ""
+        }
+        for info in infoList {
+            guard let ownerPid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  ownerPid == pid else { continue }
+            let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue ?? 0
+            if layer != 0 { continue }
+            if let name = info[kCGWindowName as String] as? String {
+                let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    return trimmed
+                }
+            }
+        }
+        return ""
+    }
+
+    // MARK: - Incremental Tail-Read Engine
+
+    private func parseIncremental(at url: URL, makeParser: () -> IncrementalTranscriptParser) -> CachedTranscript? {
+        guard let stat = fileStat(url.path), stat.size > 0 else { return nil }
+        let fileSizeU64 = UInt64(stat.size)
+
+        let parser: IncrementalTranscriptParser
+        let startOffset: UInt64
+
+        cacheLock.lock()
+        if let existing = incrementalCache[url.path] {
+            if existing.mtimeNs == stat.mtimeNs && existing.fileSize == stat.size {
+                let cached = existing.result
+                cacheLock.unlock()
+                return cached
+            }
+            if fileSizeU64 >= existing.offset && stat.size >= existing.fileSize {
+                incrementalCache.removeValue(forKey: url.path)
+                parser = existing.parser
+                startOffset = existing.offset
+            } else {
+                incrementalCache.removeValue(forKey: url.path)
+                parser = makeParser()
+                startOffset = 0
+            }
+        } else {
+            parser = makeParser()
+            startOffset = 0
+        }
+        cacheLock.unlock()
+
+        var data = Data()
+        if fileSizeU64 > startOffset {
+            guard let fh = try? FileHandle(forReadingFrom: url) else { return nil }
+            defer { try? fh.close() }
+            do {
+                try fh.seek(toOffset: startOffset)
+                data = try fh.readToEnd() ?? Data()
+            } catch {
+                return nil
+            }
+        }
+
+        let newlineByte: UInt8 = 0x0A
+        let crByte: UInt8 = 0x0D
+        var consumed = 0
+        var cursor = data.startIndex
+        let end = data.endIndex
+
+        while cursor < end {
+            if let nlIdx = data[cursor..<end].firstIndex(of: newlineByte) {
+                var lineEnd = nlIdx
+                if lineEnd > cursor && data[data.index(before: lineEnd)] == crByte {
+                    lineEnd = data.index(before: lineEnd)
+                }
+                if lineEnd > cursor {
+                    parser.feed(line: Data(data[cursor..<lineEnd]))
+                }
+                cursor = data.index(after: nlIdx)
+                consumed = data.distance(from: data.startIndex, to: cursor)
+            } else {
+                var tailEnd = end
+                if tailEnd > cursor && data[data.index(before: tailEnd)] == crByte {
+                    tailEnd = data.index(before: tailEnd)
+                }
+                if tailEnd > cursor {
+                    let tail = Data(data[cursor..<tailEnd])
+                    if (try? JSONSerialization.jsonObject(with: tail)) == nil {
+                        break
+                    }
+                    parser.feed(line: tail)
+                }
+                consumed = data.count
+                break
+            }
+        }
+
+        let result = parser.buildSnapshot(mtimeNs: stat.mtimeNs, fileSize: stat.size)
+        let entry = IncrementalCacheEntry(
+            parser: parser,
+            offset: startOffset + UInt64(consumed),
+            mtimeNs: stat.mtimeNs,
+            fileSize: stat.size,
+            result: result
+        )
+        cacheLock.lock()
+        incrementalCache[url.path] = entry
+        cacheLock.unlock()
+        return result
     }
 
     // MARK: - Antigravity Parsers
@@ -278,36 +431,27 @@ final class DataReader {
         return map
     }
 
-    private func parseAntigravityTranscriptCached(at url: URL) -> CachedTranscript? {
-        guard let stat = fileStat(url.path), stat.size > 0 else { return nil }
+    private final class AgyIncrementalParser: IncrementalTranscriptParser {
+        private static let plannerNeedle = Data("\"PLANNER_RESPONSE\"".utf8)
+        private static let userNeedle = Data("\"USER_INPUT\"".utf8)
+        private static let explicitNeedle = Data("\"USER_EXPLICIT\"".utf8)
 
-        cacheLock.lock()
-        if let cached = transcriptCache[url.path], cached.mtimeNs == stat.mtimeNs, cached.fileSize == stat.size {
-            cacheLock.unlock()
-            return cached
-        }
-        cacheLock.unlock()
+        private var steps: [TranscriptStep] = []
+        private var firstTitle = ""
+        private var latestModel = ""
 
-        guard let content = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        func feed(line: Data) {
+            let isPlanner = line.range(of: Self.plannerNeedle) != nil
+            let isUser = firstTitle.isEmpty
+                && line.range(of: Self.userNeedle) != nil
+                && line.range(of: Self.explicitNeedle) != nil
+            if !isPlanner && !isUser { return }
 
-        var steps: [TranscriptStep] = []
-        var firstTitle = ""
-        var latestModel = ""
-
-        for rawLine in content.split(separator: "\n") {
-            let lineStr = String(rawLine)
-            let isPlanner = lineStr.contains("\"PLANNER_RESPONSE\"")
-            let isUser = firstTitle.isEmpty && lineStr.contains("\"USER_INPUT\"") && lineStr.contains("\"USER_EXPLICIT\"")
-            if !isPlanner && !isUser { continue }
-
-            guard let lineData = lineStr.data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any]
-            else { continue }
-
+            guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return }
             let type = obj["type"] as? String ?? ""
             if type == "USER_INPUT", (obj["source"] as? String) == "USER_EXPLICIT", firstTitle.isEmpty {
                 if let c = obj["content"] as? String {
-                    firstTitle = extractTitle(from: c)
+                    firstTitle = DataReader.extractTitle(from: c)
                 }
             }
             if type == "PLANNER_RESPONSE" {
@@ -318,7 +462,7 @@ final class DataReader {
                 if inTok > 0 || cacheTok > 0 || outTok > 0 {
                     steps.append(TranscriptStep(
                         stepIndex: obj["step_index"] as? Int ?? steps.count,
-                        createdAt: Self.parseIsoDate(obj["created_at"] as? String),
+                        createdAt: DataReader.parseIsoDate(obj["created_at"] as? String),
                         model: latestModel,
                         inputTokens: inTok,
                         cacheWrite5mTokens: 0,
@@ -330,22 +474,23 @@ final class DataReader {
             }
         }
 
-        let result = CachedTranscript(
-            mtimeNs: stat.mtimeNs,
-            fileSize: stat.size,
-            firstUserTitle: firstTitle,
-            latestModel: latestModel,
-            steps: steps,
-            contextWindowOverride: nil,
-            windowSource: "mặc định model",
-            lastContextOverride: nil,
-            codexQuota: []
-        )
+        func buildSnapshot(mtimeNs: Int64, fileSize: Int64) -> CachedTranscript {
+            CachedTranscript(
+                mtimeNs: mtimeNs,
+                fileSize: fileSize,
+                firstUserTitle: firstTitle,
+                latestModel: latestModel,
+                steps: steps,
+                contextWindowOverride: nil,
+                windowSource: "mặc định model",
+                lastContextOverride: nil,
+                codexQuota: []
+            )
+        }
+    }
 
-        cacheLock.lock()
-        transcriptCache[url.path] = result
-        cacheLock.unlock()
-        return result
+    private func parseAntigravityTranscriptCached(at url: URL) -> CachedTranscript? {
+        parseIncremental(at: url, makeParser: { AgyIncrementalParser() })
     }
 
     // MARK: - Claude Desktop & Claude Code Parsers
@@ -535,57 +680,37 @@ final class DataReader {
             codexQuota: transcript.codexQuota
         )
         cacheLock.lock()
-        if let existing = transcriptCache[cacheKey],
+        if var existing = incrementalCache[cacheKey],
            existing.mtimeNs == stamped.mtimeNs,
            existing.fileSize == stamped.fileSize {
-            transcriptCache[cacheKey] = stamped
+            existing.result = stamped
+            incrementalCache[cacheKey] = existing
         }
         cacheLock.unlock()
         return stamped
     }
 
-    private func parseClaudeJsonlCached(at url: URL) -> CachedTranscript? {
-        guard let stat = fileStat(url.path), stat.size > 0 else { return nil }
+    private final class ClaudeIncrementalParser: IncrementalTranscriptParser {
+        private static let usageNeedle = Data("\"usage\"".utf8)
+        private static let summaryNeedle = Data("\"summary\"".utf8)
+        private static let customTitleNeedle = Data("\"custom-title\"".utf8)
+        private static let userNeedle = Data("\"user\"".utf8)
 
-        let cacheKey = url.path
-        cacheLock.lock()
-        if let cached = transcriptCache[cacheKey], cached.mtimeNs == stat.mtimeNs, cached.fileSize == stat.size {
-            cacheLock.unlock()
-            return stampClaudeWindow(on: cached, cacheKey: cacheKey)
-        }
-        cacheLock.unlock()
+        private var title = ""
+        private var latestModel = ""
+        private var orderedIds: [String] = []
+        private var stepById: [String: TranscriptStep] = [:]
+        private var fallbackCounter = 0
 
-        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
-
-        var title = ""
-        var latestModel = ""
-        var orderedIds: [String] = []
-        var stepById: [String: TranscriptStep] = [:]
-        var fallbackCounter = 0
-
-        let usageNeedle = Data("\"usage\"".utf8)
-        let summaryNeedle = Data("\"summary\"".utf8)
-        let customTitleNeedle = Data("\"custom-title\"".utf8)
-        let userNeedle = Data("\"user\"".utf8)
-        let newlineByte: UInt8 = 0x0A
-
-        var cursor = data.startIndex
-        let end = data.endIndex
-
-        while cursor < end {
-            let lineEnd = data[cursor..<end].firstIndex(of: newlineByte) ?? end
-            let lineSlice = data[cursor..<lineEnd]
-            cursor = lineEnd < end ? data.index(after: lineEnd) : end
-            if lineSlice.isEmpty { continue }
-
-            let hasUsage = lineSlice.range(of: usageNeedle) != nil
+        func feed(line: Data) {
+            let hasUsage = line.range(of: Self.usageNeedle) != nil
             let hasTitleHint = !hasUsage && (
-                lineSlice.range(of: customTitleNeedle) != nil ||
-                (title.isEmpty && (lineSlice.range(of: summaryNeedle) != nil || lineSlice.range(of: userNeedle) != nil))
+                line.range(of: Self.customTitleNeedle) != nil ||
+                (title.isEmpty && (line.range(of: Self.summaryNeedle) != nil || line.range(of: Self.userNeedle) != nil))
             )
-            if !hasUsage && !hasTitleHint { continue }
+            if !hasUsage && !hasTitleHint { return }
 
-            guard let obj = try? JSONSerialization.jsonObject(with: lineSlice) as? [String: Any] else { continue }
+            guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return }
             let type = obj["type"] as? String ?? ""
 
             if type == "custom-title", let ct = obj["customTitle"] as? String, !ct.isEmpty {
@@ -593,12 +718,12 @@ final class DataReader {
             } else if type == "summary", title.isEmpty, let sm = obj["summary"] as? String, !sm.isEmpty {
                 title = sm.trimmingCharacters(in: .whitespacesAndNewlines)
             } else if type == "user", title.isEmpty, let msg = obj["message"] as? [String: Any], let c = msg["content"] as? String, !c.isEmpty {
-                title = extractTitle(from: c)
+                title = DataReader.extractTitle(from: c)
             }
 
             if hasUsage, let msg = obj["message"] as? [String: Any], let usage = msg["usage"] as? [String: Any] {
                 let model = msg["model"] as? String ?? ""
-                if model == "<synthetic>" { continue }
+                if model == "<synthetic>" { return }
                 if !model.isEmpty { latestModel = model }
 
                 let inTok = (usage["input_tokens"] as? NSNumber)?.intValue ?? 0
@@ -616,11 +741,11 @@ final class DataReader {
                     cw5m = cwTotal
                 }
 
-                if inTok == 0 && cw5m == 0 && cw1h == 0 && crTok == 0 && outTok == 0 { continue }
+                if inTok == 0 && cw5m == 0 && cw1h == 0 && crTok == 0 && outTok == 0 { return }
 
                 fallbackCounter += 1
                 let mid = (msg["id"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "cc_\(fallbackCounter)"
-                let ts = Self.parseIsoDate(obj["timestamp"] as? String)
+                let ts = DataReader.parseIsoDate(obj["timestamp"] as? String)
 
                 if stepById[mid] == nil {
                     orderedIds.append(mid)
@@ -651,23 +776,26 @@ final class DataReader {
             }
         }
 
-        let steps = orderedIds.compactMap { stepById[$0] }
-        let rawResult = CachedTranscript(
-            mtimeNs: stat.mtimeNs,
-            fileSize: stat.size,
-            firstUserTitle: title,
-            latestModel: latestModel,
-            steps: steps,
-            contextWindowOverride: nil,
-            windowSource: "mặc định model",
-            lastContextOverride: nil,
-            codexQuota: []
-        )
+        func buildSnapshot(mtimeNs: Int64, fileSize: Int64) -> CachedTranscript {
+            CachedTranscript(
+                mtimeNs: mtimeNs,
+                fileSize: fileSize,
+                firstUserTitle: title,
+                latestModel: latestModel,
+                steps: orderedIds.compactMap { stepById[$0] },
+                contextWindowOverride: nil,
+                windowSource: "mặc định model",
+                lastContextOverride: nil,
+                codexQuota: []
+            )
+        }
+    }
 
-        cacheLock.lock()
-        transcriptCache[cacheKey] = rawResult
-        cacheLock.unlock()
-        return stampClaudeWindow(on: rawResult, cacheKey: cacheKey)
+    private func parseClaudeJsonlCached(at url: URL) -> CachedTranscript? {
+        guard let raw = parseIncremental(at: url, makeParser: { ClaudeIncrementalParser() }) else {
+            return nil
+        }
+        return stampClaudeWindow(on: raw, cacheKey: url.path)
     }
 
     // MARK: - Codex Desktop & CLI Parser
@@ -692,7 +820,7 @@ final class DataReader {
         defer { sqlite3_close(db) }
 
         let sql = """
-        SELECT id, COALESCE(NULLIF(name, ''), NULLIF(title, ''), ''), COALESCE(rollout_path, ''), COALESCE(cwd, ''), COALESCE(updated_at, 0)
+        SELECT id, COALESCE(NULLIF(name, ''), NULLIF(title, ''), ''), COALESCE(rollout_path, ''), COALESCE(cwd, ''), COALESCE(updated_at, 0), COALESCE(originator, '')
         FROM threads
         WHERE archived = 0
         ORDER BY updated_at DESC
@@ -712,8 +840,9 @@ final class DataReader {
             let rolloutPath = sqlite3_column_text(stmt, 2).map { String(cString: $0) } ?? ""
             let cwd = sqlite3_column_text(stmt, 3).map { String(cString: $0) } ?? ""
             let updatedAt = sqlite3_column_int64(stmt, 4)
+            let originator = sqlite3_column_text(stmt, 5).map { String(cString: $0) } ?? ""
             if !id.isEmpty {
-                rows.append(CodexThreadMeta(id: id, title: title, rolloutPath: rolloutPath, cwd: cwd, updatedAt: updatedAt))
+                rows.append(CodexThreadMeta(id: id, title: title, rolloutPath: rolloutPath, cwd: cwd, updatedAt: updatedAt, originator: originator))
             }
         }
 
@@ -780,7 +909,7 @@ final class DataReader {
         return formatEpochResetDate(Date(timeIntervalSince1970: epochSec))
     }
 
-    private func parseCodexRateLimits(_ rl: [String: Any]) -> [QuotaBucket] {
+    private static func parseCodexRateLimits(_ rl: [String: Any]) -> [QuotaBucket] {
         var buckets: [QuotaBucket] = []
         for slot in ["primary", "secondary"] {
             guard let dict = rl[slot] as? [String: Any] else { continue }
@@ -800,7 +929,7 @@ final class DataReader {
             } else if let iso = dict["resets_at"] as? String {
                 let d = Self.parseIsoDate(iso)
                 resetDate = d
-                resetStr = d.map { Fmt.countdown(to: $0, includeClock: true) } ?? formatResetTime(iso)
+                resetStr = d.map { Fmt.countdown(to: $0, includeClock: true) } ?? ""
             }
 
             let remaining = max(0.0, min(100.0, 100.0 - usedPct))
@@ -816,53 +945,33 @@ final class DataReader {
         return buckets
     }
 
-    private func parseCodexJsonlCached(at url: URL) -> CachedTranscript? {
-        guard let stat = fileStat(url.path), stat.size > 0 else { return nil }
+    private final class CodexIncrementalParser: IncrementalTranscriptParser {
+        private static let tokNeedle = Data("\"token_count\"".utf8)
+        private static let ctxNeedle = Data("\"turn_context\"".utf8)
+        private static let metaNeedle = Data("\"session_meta\"".utf8)
+        private static let userNeedle = Data("\"user_message\"".utf8)
 
-        cacheLock.lock()
-        if let cached = transcriptCache[url.path], cached.mtimeNs == stat.mtimeNs, cached.fileSize == stat.size {
-            cacheLock.unlock()
-            return cached
-        }
-        cacheLock.unlock()
+        private var cwdTitle = ""
+        private var userTitle = ""
+        private var latestModel = "gpt-6.2-sol"
+        private var contextWindow: Int? = nil
+        private var steps: [TranscriptStep] = []
+        private var lastContextStep: TranscriptStep? = nil
+        private var latestQuota: [QuotaBucket] = []
 
-        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+        private var prevTotalIn = 0
+        private var prevTotalCached = 0
+        private var prevTotalOut = 0
+        private var prevTotalAll = 0
 
-        var cwdTitle = ""
-        var userTitle = ""
-        var latestModel = "gpt-6.2-sol"
-        var contextWindow: Int? = nil
-        var steps: [TranscriptStep] = []
-        var lastContextStep: TranscriptStep? = nil
-        var latestQuota: [QuotaBucket] = []
+        func feed(line: Data) {
+            let hasTok = line.range(of: Self.tokNeedle) != nil
+            let hasCtx = !hasTok && line.range(of: Self.ctxNeedle) != nil
+            let hasMeta = !hasTok && !hasCtx && cwdTitle.isEmpty && line.range(of: Self.metaNeedle) != nil
+            let hasUser = !hasTok && !hasCtx && !hasMeta && userTitle.isEmpty && line.range(of: Self.userNeedle) != nil
+            if !hasTok && !hasCtx && !hasMeta && !hasUser { return }
 
-        var prevTotalIn = 0
-        var prevTotalCached = 0
-        var prevTotalOut = 0
-        var prevTotalAll = 0
-
-        let tokNeedle = Data("\"token_count\"".utf8)
-        let ctxNeedle = Data("\"turn_context\"".utf8)
-        let metaNeedle = Data("\"session_meta\"".utf8)
-        let userNeedle = Data("\"user_message\"".utf8)
-        let newlineByte: UInt8 = 0x0A
-
-        var cursor = data.startIndex
-        let end = data.endIndex
-
-        while cursor < end {
-            let lineEnd = data[cursor..<end].firstIndex(of: newlineByte) ?? end
-            let lineSlice = data[cursor..<lineEnd]
-            cursor = lineEnd < end ? data.index(after: lineEnd) : end
-            if lineSlice.isEmpty { continue }
-
-            let hasTok = lineSlice.range(of: tokNeedle) != nil
-            let hasCtx = !hasTok && lineSlice.range(of: ctxNeedle) != nil
-            let hasMeta = !hasTok && !hasCtx && cwdTitle.isEmpty && lineSlice.range(of: metaNeedle) != nil
-            let hasUser = !hasTok && !hasCtx && !hasMeta && userTitle.isEmpty && lineSlice.range(of: userNeedle) != nil
-            if !hasTok && !hasCtx && !hasMeta && !hasUser { continue }
-
-            guard let obj = try? JSONSerialization.jsonObject(with: lineSlice) as? [String: Any] else { continue }
+            guard let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else { return }
             let type = obj["type"] as? String ?? ""
             let payload = obj["payload"] as? [String: Any] ?? [:]
 
@@ -877,10 +986,10 @@ final class DataReader {
             } else if type == "event_msg" {
                 let pt = payload["type"] as? String ?? ""
                 if pt == "user_message", userTitle.isEmpty, let msg = payload["message"] as? String, !msg.isEmpty {
-                    userTitle = extractTitle(from: msg)
+                    userTitle = DataReader.extractTitle(from: msg)
                 } else if pt == "token_count" {
                     if let rl = payload["rate_limits"] as? [String: Any] {
-                        let parsedQuota = parseCodexRateLimits(rl)
+                        let parsedQuota = DataReader.parseCodexRateLimits(rl)
                         if !parsedQuota.isEmpty {
                             latestQuota = parsedQuota
                         }
@@ -890,7 +999,7 @@ final class DataReader {
                         if let cw = (info["model_context_window"] as? NSNumber)?.intValue, cw > 0 {
                             contextWindow = cw
                         }
-                        let ts = Self.parseIsoDate(obj["timestamp"] as? String)
+                        let ts = DataReader.parseIsoDate(obj["timestamp"] as? String)
 
                         if let last = info["last_token_usage"] as? [String: Any] {
                             let rawIn = (last["input_tokens"] as? NSNumber)?.intValue ?? 0
@@ -973,23 +1082,24 @@ final class DataReader {
             }
         }
 
-        let finalTitle = !userTitle.isEmpty ? userTitle : cwdTitle
-        let result = CachedTranscript(
-            mtimeNs: stat.mtimeNs,
-            fileSize: stat.size,
-            firstUserTitle: finalTitle,
-            latestModel: latestModel,
-            steps: steps,
-            contextWindowOverride: contextWindow,
-            windowSource: contextWindow != nil ? "log phiên" : "mặc định model",
-            lastContextOverride: lastContextStep,
-            codexQuota: latestQuota
-        )
+        func buildSnapshot(mtimeNs: Int64, fileSize: Int64) -> CachedTranscript {
+            let finalTitle = !userTitle.isEmpty ? userTitle : cwdTitle
+            return CachedTranscript(
+                mtimeNs: mtimeNs,
+                fileSize: fileSize,
+                firstUserTitle: finalTitle,
+                latestModel: latestModel,
+                steps: steps,
+                contextWindowOverride: contextWindow,
+                windowSource: contextWindow != nil ? "log phiên" : "mặc định model",
+                lastContextOverride: lastContextStep,
+                codexQuota: latestQuota
+            )
+        }
+    }
 
-        cacheLock.lock()
-        transcriptCache[url.path] = result
-        cacheLock.unlock()
-        return result
+    private func parseCodexJsonlCached(at url: URL) -> CachedTranscript? {
+        parseIncremental(at: url, makeParser: { CodexIncrementalParser() })
     }
 
     // MARK: - Aggregation & Snapshot Builders
@@ -1284,6 +1394,7 @@ final class DataReader {
         try? fm.createDirectory(at: appSupportRoot, withIntermediateDirectories: true)
         addIfDir(appSupportRoot)
         addIfDir(home.appendingPathComponent(".codex"))
+        addIfDir(home.appendingPathComponent(".codex/thread-writer-locks"))
 
         addIfDir(desktopSessionsRoot)
         if let topSubs = try? fm.contentsOfDirectory(at: desktopSessionsRoot, includingPropertiesForKeys: nil) {
@@ -1373,7 +1484,7 @@ final class DataReader {
         )
     }
 
-    func buildClaudeDesktopSnapshot(pinnedConversationId: String?, previewModelId: String?, settings: MeterSettings) -> ContextSnapshot? {
+    func buildClaudeDesktopSnapshot(pinnedConversationId: String?, previewModelId: String?, settings: MeterSettings, windowTitleHint: String = "") -> ContextSnapshot? {
         let fm = FileManager.default
         let desktopMeta = loadDesktopSessionMetadata()
         var jsonlFiles: [(id: String, url: URL, mtimeNs: Int64, focusMs: Int64)] = []
@@ -1425,6 +1536,12 @@ final class DataReader {
 
         var targetId = pinnedConversationId
         if let tid = targetId, parsedMap[tid] == nil { targetId = nil }
+        if targetId == nil {
+            let want = Self.normalizeTitle(windowTitleHint)
+            if !want.isEmpty {
+                targetId = summaries.first(where: { Self.normalizeTitle($0.title) == want })?.id
+            }
+        }
         if targetId == nil { targetId = summaries.first?.id }
         guard let sid = targetId, let entry = parsedMap[sid] else { return nil }
 
@@ -1509,7 +1626,24 @@ final class DataReader {
         return resolved
     }
 
-    func buildCodexDesktopSnapshot(pinnedConversationId: String?, previewModelId: String?, settings: MeterSettings) -> ContextSnapshot? {
+    /// Thread ids Codex Desktop currently holds open (`~/.codex/thread-writer-locks/<id>.lock`), newest first.
+    private func loadCodexOpenThreadLocks() -> [String] {
+        let dir = home.appendingPathComponent(".codex/thread-writer-locks")
+        guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else {
+            return []
+        }
+        var locks: [(mtimeNs: Int64, id: String)] = []
+        for file in files where file.pathExtension == "lock" {
+            let id = file.deletingPathExtension().lastPathComponent
+            if id.isEmpty || id.hasPrefix(".") { continue }
+            let mtime = fileStat(file.path)?.mtimeNs ?? 0
+            locks.append((mtime, id))
+        }
+        locks.sort { $0.mtimeNs > $1.mtimeNs }
+        return locks.map(\.id)
+    }
+
+    func buildCodexDesktopSnapshot(pinnedConversationId: String?, previewModelId: String?, settings: MeterSettings, windowTitleHint: String = "") -> ContextSnapshot? {
         let fm = FileManager.default
         let sessionIndex = loadCodexSessionIndex()
         let sqliteThreads = loadCodexThreadsFromSqlite()
@@ -1542,8 +1676,11 @@ final class DataReader {
         }
 
         let routeId = loadCodexActiveRouteThreadId()
+        let openLocks = loadCodexOpenThreadLocks()
+        let openLockSet = Set(openLocks)
+        let metaById = Dictionary(uniqueKeysWithValues: sqliteThreads.map { ($0.id, $0) })
         let selectedCodex = codexFiles.enumerated().compactMap { idx, item in
-            (idx < 40 || item.id == routeId) ? item : nil
+            (idx < 40 || item.id == routeId || openLockSet.contains(item.id)) ? item : nil
         }
         var summaries: [ConversationSummary] = []
         var parsedMap: [String: (title: String, cached: CachedTranscript)] = [:]
@@ -1558,7 +1695,7 @@ final class DataReader {
             guard !cached.steps.isEmpty else { continue }
             usageTranscripts.append(cached)
 
-            if summaries.count < 15 || item.id == routeId {
+            if summaries.count < 15 || item.id == routeId || openLockSet.contains(item.id) {
                 let sqlTitle = !item.titleHint.isEmpty ? item.titleHint : (sqliteTitlesById[item.id] ?? "")
                 let indexedTitle = sessionIndex[item.id]?.title ?? ""
                 let displayTitle = !sqlTitle.isEmpty
@@ -1584,7 +1721,19 @@ final class DataReader {
 
         var targetId = pinnedConversationId
         if let tid = targetId, parsedMap[tid] == nil { targetId = nil }
+        if targetId == nil {
+            let want = Self.normalizeTitle(windowTitleHint)
+            if !want.isEmpty {
+                targetId = summaries.first(where: { Self.normalizeTitle($0.title) == want })?.id
+            }
+        }
         if targetId == nil, let rid = routeId, parsedMap[rid] != nil { targetId = rid }
+        if targetId == nil {
+            targetId = openLocks.first(where: { parsedMap[$0] != nil })
+        }
+        if targetId == nil {
+            targetId = summaries.first(where: { metaById[$0.id]?.fromDesktop == true })?.id
+        }
         if targetId == nil { targetId = summaries.first?.id }
         guard let sid = targetId, let entry = parsedMap[sid] else { return nil }
 
@@ -1606,7 +1755,7 @@ final class DataReader {
         )
     }
 
-    func buildTerminalAgentSnapshot(pinnedConversationId: String?, previewModelId: String?, settings: MeterSettings) -> ContextSnapshot? {
+    func buildTerminalAgentSnapshot(pinnedConversationId: String?, previewModelId: String?, settings: MeterSettings, windowTitleHint: String = "") -> ContextSnapshot? {
         let fm = FileManager.default
         enum AgentKind { case agyCli, claudeCode, codex }
         struct Candidate {
@@ -1744,6 +1893,15 @@ final class DataReader {
                 summaries: summaries,
                 codexThreads: loadCodexThreadsFromSqlite()
             )
+        }
+        if targetId == nil {
+            let want = Self.normalizeTitle(windowTitleHint)
+            if !want.isEmpty {
+                targetId = summaries.first(where: { conv in
+                    guard let entry = parsedMap[conv.id] else { return false }
+                    return Self.normalizeTitle(entry.title) == want
+                })?.id
+            }
         }
         if targetId == nil { targetId = summaries.first?.id }
         guard let convId = targetId, let entry = parsedMap[convId] else { return nil }

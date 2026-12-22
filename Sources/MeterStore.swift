@@ -80,6 +80,7 @@ final class MeterStore: ObservableObject {
     var onHideRequested: (() -> Void)?
     var onResizeNeeded: (() -> Void)?
     var onRequestKeyFocus: (() -> Void)?
+    private var lastNonSelfWindowTitle: String = ""
 
     private var timer: Timer?
     private var quotaTimer: Timer?
@@ -298,6 +299,15 @@ final class MeterStore: ObservableObject {
         let keepEditingSettings = showSettings
         let currentSettings = settings
         let mode = frontmostMode
+        let frontApp = NSWorkspace.shared.frontmostApplication
+        let titleHint: String
+        if let app = frontApp, app.bundleIdentifier != "local.ai.context-meter" {
+            let fetched = DataReader.frontmostWindowTitle(for: app.processIdentifier)
+            titleHint = fetched
+            lastNonSelfWindowTitle = fetched
+        } else {
+            titleHint = lastNonSelfWindowTitle
+        }
 
         bgQueue.async { [weak self] in
             let freshSettings = keepEditingSettings ? currentSettings : DataReader.shared.loadSettings()
@@ -313,19 +323,22 @@ final class MeterStore: ObservableObject {
                 snap = DataReader.shared.buildClaudeDesktopSnapshot(
                     pinnedConversationId: pinned,
                     previewModelId: preview,
-                    settings: freshSettings
+                    settings: freshSettings,
+                    windowTitleHint: titleHint
                 )
             case .codexDesktop:
                 snap = DataReader.shared.buildCodexDesktopSnapshot(
                     pinnedConversationId: pinned,
                     previewModelId: preview,
-                    settings: freshSettings
+                    settings: freshSettings,
+                    windowTitleHint: titleHint
                 )
             case .terminalOrEditor:
                 snap = DataReader.shared.buildTerminalAgentSnapshot(
                     pinnedConversationId: pinned,
                     previewModelId: preview,
-                    settings: freshSettings
+                    settings: freshSettings,
+                    windowTitleHint: titleHint
                 )
             }
             DispatchQueue.main.async {
